@@ -5,10 +5,12 @@ import sys
 import tempfile
 import types
 import unittest
+import threading
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from runtime import TranslationRuntime, build_system_message, chunk_text, load_prompts
+from runtime import TranslationCancelled, TranslationRuntime, TranslationTruncated, build_system_message, chunk_text, load_prompts
 
 
 class PromptConfigTests(unittest.TestCase):
@@ -56,6 +58,12 @@ class TranslationPreparationTests(unittest.TestCase):
         self.assertIn("English", message)
         self.assertIn("Keep the original tone.", message)
 
+    def test_early_paragraph_does_not_create_tiny_chunk(self) -> None:
+        text = "Intro.\n\n" + ("Long sentence. " * 20)
+        chunks = chunk_text(text, max_chars=120)
+        self.assertGreaterEqual(len(chunks[0][0]), 60)
+        self.assertEqual(text, "".join(chunk + separator for chunk, separator in chunks))
+
 
 class ModelLoadingStatusTests(unittest.TestCase):
     def test_loading_phases_and_success(self) -> None:
@@ -93,6 +101,56 @@ class ModelLoadingStatusTests(unittest.TestCase):
         self.assertEqual(runtime.status["state"], "error")
         self.assertEqual(runtime.status["phase"], "tokenizer")
         self.assertEqual(runtime.status["error"], "download failed")
+
+
+class GenerationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.runtime = TranslationRuntime("test/model")
+        self.runtime._tokenizer = Mock()
+        inputs = Mock()
+        inputs.shape = (1, 2)
+        inputs.to.return_value = inputs
+        self.runtime._tokenizer.apply_chat_template.return_value = inputs
+        self.runtime._tokenizer.decode.return_value = "translated"
+        self.runtime._model = Mock()
+        self.runtime._model.device = "cuda:0"
+        self.runtime._model.generation_config.eos_token_id = 9
+        torch = types.ModuleType("torch")
+        torch.inference_mode = nullcontext
+        transformers = types.ModuleType("transformers")
+        transformers.StoppingCriteria = type("StoppingCriteria", (), {})
+        transformers.StoppingCriteriaList = list
+        self.modules = patch.dict(sys.modules, {"torch": torch, "transformers": transformers})
+        self.modules.start()
+        self.addCleanup(self.modules.stop)
+
+    def test_detects_limit_without_eos_but_accepts_eos_at_limit(self) -> None:
+        class Token(int):
+            def item(self):
+                return int(self)
+
+        with patch("runtime.MAX_OUTPUT_TOKENS", 3):
+            self.runtime._model.generate.return_value = [[0, 0, Token(1), Token(2), Token(3)]]
+            with self.assertRaises(TranslationTruncated) as caught:
+                self.runtime.translate("text", "style")
+            self.assertEqual(caught.exception.partial, "translated")
+            self.runtime._model.generate.return_value = [[0, 0, Token(1), Token(2), Token(9)]]
+            result = self.runtime.translate("text", "style")
+            self.assertEqual(result.text, "translated")
+            self.assertEqual(result.input_tokens, 2)
+            self.assertEqual(result.output_tokens, 3)
+
+    def test_cancellation_reaches_stopping_criterion(self) -> None:
+        cancelled = threading.Event()
+        def generate(*args, **kwargs):
+            criterion = kwargs["stopping_criteria"][0]
+            self.assertFalse(criterion(None, None))
+            cancelled.set()
+            self.assertTrue(criterion(None, None))
+            return [[0, 0, 1]]
+        self.runtime._model.generate.side_effect = generate
+        with self.assertRaises(TranslationCancelled):
+            self.runtime.translate("text", "style", cancelled)
 
 
 if __name__ == "__main__":

@@ -43,6 +43,14 @@
           <select id="systemPrompt" aria-label="Systemprompt"></select>
         </label>
         <button id="refreshPrompts" class="icon-button refresh-button" type="button" aria-label="Systemprompts neu laden" title="Systemprompts neu laden">↻</button>
+        <label class="field chunk-field">
+          <span>Abschnittslänge (Zeichen)</span>
+          <select id="chunkChars">
+            <option value="4000">4.000 (Standard)</option>
+            <option value="8000">8.000</option>
+            <option value="12000">12.000</option>
+          </select>
+        </label>
       </div>
 
       <div class="editors">
@@ -71,6 +79,7 @@
       </div>
       <footer class="actions">
         <p id="message" class="message" aria-live="polite">Das Modell wird beim Start heruntergeladen und lokal geladen.</p>
+        <button id="cancelButton" class="cancel-button" type="button" hidden>Abbrechen</button>
         <button id="translateButton" class="primary-button" type="button" disabled>
           <span id="translateButtonText">Übersetzen</span>
           <span aria-hidden="true">→</span>

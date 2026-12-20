@@ -4,7 +4,9 @@ import asyncio
 import json
 import logging
 import os
+import threading
 import time
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -16,9 +18,12 @@ from pydantic import BaseModel, Field
 
 from runtime import (
     MAX_CHUNK_CHARS,
+    MAX_ALLOWED_CHUNK_CHARS,
     MAX_TEXT_CHARS,
     SUPPORTED_LANGUAGES,
+    TranslationCancelled,
     TranslationRuntime,
+    TranslationTruncated,
     build_system_message,
     chunk_text,
     load_prompts,
@@ -29,6 +34,7 @@ PROMPTS_FILE = Path(os.getenv("PROMPTS_FILE", str(APP_DIR / "config" / "prompts.
 MODEL_ID = os.getenv("MODEL_ID", "tencent/Hy-MT2-7B")
 logger = logging.getLogger(__name__)
 runtime = TranslationRuntime(MODEL_ID)
+active_translations: dict[str, threading.Event] = {}
 
 
 class TranslateRequest(BaseModel):
@@ -36,6 +42,7 @@ class TranslateRequest(BaseModel):
     source_language: str = "de"
     target_language: str = "en"
     system_prompt_id: str = Field(min_length=1)
+    chunk_chars: int = Field(default=MAX_CHUNK_CHARS, ge=1000, le=MAX_ALLOWED_CHUNK_CHARS)
 
 
 @asynccontextmanager
@@ -81,7 +88,7 @@ async def config() -> dict[str, object]:
         "prompts": [{"id": prompt["id"], "name": prompt["name"]} for prompt in prompts],
         "languages": [{"code": code, "name": name} for code, name in SUPPORTED_LANGUAGES.items()],
         "max_text_chars": MAX_TEXT_CHARS,
-        "max_chunk_chars": MAX_CHUNK_CHARS,
+        "max_chunk_chars": MAX_ALLOWED_CHUNK_CHARS,
     }
 
 
@@ -114,7 +121,7 @@ def prepare_translation(payload: TranslateRequest) -> tuple[str, list[tuple[str,
         payload.target_language,
         style_prompt,
     )
-    return system_message, chunk_text(payload.text.strip())
+    return system_message, chunk_text(payload.text.strip(), payload.chunk_chars)
 
 
 @app.post("/api/translate")
@@ -126,13 +133,18 @@ async def translate(payload: TranslateRequest) -> dict[str, object]:
             await run_in_threadpool(runtime.translate, chunk, system_message)
             for chunk, _ in chunks
         ]
+    except TranslationTruncated as exc:
+        raise HTTPException(
+            status_code=422,
+            detail="Die Ausgabegrenze wurde erreicht; bitte eine kleinere Abschnittslänge wählen.",
+        ) from exc
     except Exception as exc:
         logger.exception("Translation failed.")
         raise HTTPException(status_code=500, detail=f"Translation failed: {exc}") from exc
 
     return {
         "translation": "".join(
-            translated + separator
+            translated.text + separator
             for translated, (_, separator) in zip(translated_chunks, chunks)
         ),
         "chunks": len(chunks),
@@ -145,32 +157,77 @@ async def translate_stream(payload: TranslateRequest) -> StreamingResponse:
     system_message, chunks = prepare_translation(payload)
 
     async def events():
+        job_id = uuid.uuid4().hex
+        cancel_event = threading.Event()
+        active_translations[job_id] = cancel_event
         started = time.monotonic()
-        yield json.dumps({"type": "start", "total": len(chunks)}) + "\n"
-        for index, (chunk, separator) in enumerate(chunks, 1):
-            try:
-                translated = await run_in_threadpool(runtime.translate, chunk, system_message)
-            except Exception:
-                logger.exception("Translation failed.")
+        try:
+            yield json.dumps({"type": "start", "total": len(chunks), "job_id": job_id}) + "\n"
+            for index, (chunk, separator) in enumerate(chunks, 1):
+                try:
+                    task = asyncio.create_task(
+                        run_in_threadpool(runtime.translate, chunk, system_message, cancel_event)
+                    )
+                    try:
+                        translated = await asyncio.shield(task)
+                    except asyncio.CancelledError:
+                        cancel_event.set()
+                        try:
+                            await task
+                        except TranslationCancelled:
+                            pass
+                        except Exception:
+                            logger.exception("Translation failed after client disconnected.")
+                        raise
+                except TranslationCancelled:
+                    yield json.dumps({"type": "cancelled"}) + "\n"
+                    return
+                except TranslationTruncated as exc:
+                    yield json.dumps({
+                        "type": "truncated",
+                        "translation": exc.partial,
+                        "detail": f"Abschnitt {index} hat die Ausgabegrenze erreicht und ist möglicherweise unvollständig. Bitte mit kleinerer Abschnittslänge erneut übersetzen.",
+                    }, ensure_ascii=False) + "\n"
+                    return
+                except Exception:
+                    logger.exception("Translation failed.")
+                    yield json.dumps({
+                        "type": "error",
+                        "detail": f"Übersetzung von Abschnitt {index} fehlgeschlagen. Siehe Server-Log.",
+                    }, ensure_ascii=False) + "\n"
+                    return
+                if cancel_event.is_set():
+                    yield json.dumps({"type": "cancelled"}) + "\n"
+                    return
                 yield json.dumps({
-                    "type": "error",
-                    "detail": f"Übersetzung von Abschnitt {index} fehlgeschlagen. Siehe Server-Log.",
+                    "type": "chunk",
+                    "completed": index,
+                    "total": len(chunks),
+                    "translation": translated.text + separator,
+                    "input_tokens": translated.input_tokens,
+                    "output_tokens": translated.output_tokens,
+                    "elapsed_seconds": translated.elapsed_seconds,
                 }, ensure_ascii=False) + "\n"
-                return
             yield json.dumps({
-                "type": "chunk",
-                "completed": index,
+                "type": "done",
                 "total": len(chunks),
-                "translation": translated + separator,
-            }, ensure_ascii=False) + "\n"
-        yield json.dumps({
-            "type": "done",
-            "total": len(chunks),
-            "elapsed_seconds": round(time.monotonic() - started, 2),
-        }) + "\n"
+                "elapsed_seconds": round(time.monotonic() - started, 2),
+            }) + "\n"
+        finally:
+            cancel_event.set()
+            active_translations.pop(job_id, None)
 
     return StreamingResponse(
         events(),
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
+
+
+@app.post("/api/translate/{job_id}/cancel")
+async def cancel_translation(job_id: str) -> dict[str, str]:
+    cancel_event = active_translations.get(job_id)
+    if cancel_event is None:
+        raise HTTPException(status_code=404, detail="Translation not found or already finished.")
+    cancel_event.set()
+    return {"status": "cancelling"}

@@ -4,6 +4,8 @@ import json
 import logging
 import re
 import threading
+import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +17,26 @@ SUPPORTED_LANGUAGES = {
 }
 MAX_TEXT_CHARS = 100_000
 MAX_CHUNK_CHARS = 4_000
+MAX_ALLOWED_CHUNK_CHARS = 12_000
+MAX_OUTPUT_TOKENS = 4096
+
+
+class TranslationCancelled(Exception):
+    pass
+
+
+class TranslationTruncated(Exception):
+    def __init__(self, partial: str) -> None:
+        super().__init__("The output token limit was reached; the translation may be incomplete.")
+        self.partial = partial
+
+
+@dataclass(frozen=True)
+class TranslationResult:
+    text: str
+    input_tokens: int
+    output_tokens: int
+    elapsed_seconds: float
 
 
 def load_prompts(path: str | Path) -> list[dict[str, str]]:
@@ -57,18 +79,13 @@ def chunk_text(text: str, max_chars: int = MAX_CHUNK_CHARS) -> list[tuple[str, s
             break
 
         candidate = text[start:limit]
-        paragraph_boundaries = list(re.finditer(r"\n\s*\n", candidate))
-        sentence_boundaries = list(re.finditer(r"(?<=[.!?])\s+", candidate))
-        whitespace_boundaries = list(re.finditer(r"\s+", candidate))
-        boundary = (
-            paragraph_boundaries[-1]
-            if paragraph_boundaries
-            else sentence_boundaries[-1]
-            if sentence_boundaries
-            else whitespace_boundaries[-1]
-            if whitespace_boundaries
-            else None
-        )
+        boundary = None
+        # Avoid tiny chunks just because an early paragraph boundary exists.
+        for pattern in (r"\n\s*\n", r"(?<=[.!?])\s+", r"\s+"):
+            matches = list(re.finditer(pattern, candidate))
+            if matches and (matches[-1].start() >= max_chars // 2 or pattern == r"\s+"):
+                boundary = matches[-1]
+                break
         if boundary is None or boundary.start() == 0:
             cut = limit
             separator = ""
@@ -188,35 +205,65 @@ class TranslationRuntime:
                 self._error = str(exc)
             logger.exception("Could not load translation model.")
 
-    def translate(self, text: str, system_message: str) -> str:
+    def translate(
+        self,
+        text: str,
+        system_message: str,
+        cancel_event: threading.Event | None = None,
+    ) -> TranslationResult:
         if self._model is None or self._tokenizer is None:
             raise RuntimeError("Translation model is not loaded.")
 
         import torch
+        from transformers import StoppingCriteria, StoppingCriteriaList
+
+        class CancelCriteria(StoppingCriteria):
+            def __call__(self, input_ids: Any, scores: Any, **kwargs: Any) -> bool:
+                return cancel_event is not None and cancel_event.is_set()
 
         messages = [
             {"role": "system", "content": system_message},
             {"role": "user", "content": text},
         ]
-        with self._lock, torch.inference_mode():
-            inputs = self._tokenizer.apply_chat_template(
-                messages,
-                add_generation_prompt=True,
-                return_tensors="pt",
-            ).to(self._model.device)
-            output = self._model.generate(
-                inputs,
-                max_new_tokens=4096,
-                do_sample=True,
-                temperature=0.7,
-                top_p=0.6,
-                top_k=20,
-                repetition_penalty=1.05,
+        while not self._lock.acquire(timeout=0.1):
+            if cancel_event is not None and cancel_event.is_set():
+                raise TranslationCancelled()
+        try:
+            if cancel_event is not None and cancel_event.is_set():
+                raise TranslationCancelled()
+            started = time.monotonic()
+            with torch.inference_mode():
+                inputs = self._tokenizer.apply_chat_template(
+                    messages,
+                    add_generation_prompt=True,
+                    return_tensors="pt",
+                ).to(self._model.device)
+                output = self._model.generate(
+                    inputs,
+                    max_new_tokens=MAX_OUTPUT_TOKENS,
+                    do_sample=True,
+                    temperature=0.7,
+                    top_p=0.6,
+                    top_k=20,
+                    repetition_penalty=1.05,
+                    stopping_criteria=StoppingCriteriaList([CancelCriteria()]),
+                )
+            if cancel_event is not None and cancel_event.is_set():
+                raise TranslationCancelled()
+            generated = output[0][inputs.shape[-1]:]
+            translated = self._tokenizer.decode(generated, skip_special_tokens=True).strip()
+            eos = self._model.generation_config.eos_token_id
+            eos_ids = eos if isinstance(eos, (list, tuple)) else [eos]
+            if len(generated) >= MAX_OUTPUT_TOKENS and generated[-1].item() not in eos_ids:
+                raise TranslationTruncated(translated)
+            result = TranslationResult(
+                text=translated,
+                input_tokens=inputs.shape[-1],
+                output_tokens=len(generated),
+                elapsed_seconds=time.monotonic() - started,
             )
-        translated = self._tokenizer.decode(
-            output[0][inputs.shape[-1]:],
-            skip_special_tokens=True,
-        ).strip()
+        finally:
+            self._lock.release()
         if not translated:
             raise RuntimeError("The model returned an empty translation.")
-        return translated
+        return result

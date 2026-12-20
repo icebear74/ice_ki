@@ -129,6 +129,18 @@ steht unter `http://127.0.0.1:8080`.
   fertig übersetzten Abschnitt und gibt Teilergebnisse sofort aus. Der Balken
   zählt Abschnitte, nicht Tokens oder die verbleibende Zeit. Ein Reverse Proxy
   muss Streaming-Antworten ohne Pufferung weiterleiten.
+- Die Abschnittslänge ist zwischen 4.000, 8.000 und 12.000 Zeichen wählbar.
+  Größere Abschnitte benötigen mehr VRAM und sind nicht immer schneller. Wird
+  das Ausgabelimit von 4.096 Tokens ohne End-Token erreicht, warnt die App
+  vor einer möglicherweise unvollständigen Übersetzung; wähle dann eine
+  kleinere Abschnittslänge und übersetze erneut. Für einen Vergleich der
+  Abschnittslängen zeigt die Oberfläche die durchschnittlichen Ausgabe-Tokens
+  pro Sekunde, einschließlich Tokenisierung, Generierung und Dekodierung,
+  aber ohne Wartezeit auf andere Anfragen. Die Aufteilung bevorzugt Absätze
+  und Sätze, vermeidet dabei aber sehr kurze Abschnitte an frühen Absatzgrenzen.
+- Der Button **Abbrechen** stoppt die Generierung kooperativ, sobald der
+  aktuelle Modellschritt endet. Bereits fertig übersetzte Abschnitte bleiben
+  sichtbar; der gerade bearbeitete Abschnitt wird verworfen.
 - Die Systemprompts definieren Stiloptionen wie originalgetreu, technisch oder
   möglichst nah am Wortlaut. Fachbegriffe und Ton lassen sich damit gezielt
   erhalten.

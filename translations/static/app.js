@@ -15,9 +15,38 @@ const progressWrap = document.querySelector("#progressWrap");
 const progressLabel = document.querySelector("#progressLabel");
 const progressPercent = document.querySelector("#progressPercent");
 const translationProgress = document.querySelector("#translationProgress");
+const chunkChars = document.querySelector("#chunkChars");
+const cancelButton = document.querySelector("#cancelButton");
 
 let modelReady = false;
 let translating = false;
+let activeJobId = null;
+let cancelRequested = false;
+
+async function requestCancellation() {
+  if (!activeJobId) return;
+  try {
+    const response = await fetch(`/api/translate/${encodeURIComponent(activeJobId)}/cancel`, {
+      method: "POST",
+    });
+    if (!response.ok && response.status !== 404) {
+      const payload = await response.json();
+      throw new Error(typeof payload.detail === "string" ? payload.detail : JSON.stringify(payload.detail));
+    }
+  } catch (error) {
+    cancelRequested = false;
+    cancelButton.disabled = false;
+    setMessage(`Abbruch konnte nicht angefordert werden: ${error.message}`, true);
+  }
+}
+
+cancelButton.addEventListener("click", () => {
+  if (!translating || cancelRequested) return;
+  cancelRequested = true;
+  cancelButton.disabled = true;
+  setMessage("Abbruch angefordert – der laufende Modellschritt wird beendet.");
+  requestCancellation();
+});
 
 async function requestJson(path, options = {}) {
   const response = await fetch(path, options);
@@ -97,6 +126,10 @@ targetLanguage.addEventListener("change", updateControls);
 translateButton.addEventListener("click", async () => {
   if (!sourceText.value.trim()) return;
   translating = true;
+  activeJobId = null;
+  cancelRequested = false;
+  cancelButton.hidden = false;
+  cancelButton.disabled = false;
   translatedText.value = "";
   progressWrap.hidden = false;
   translationProgress.value = 0;
@@ -114,6 +147,7 @@ translateButton.addEventListener("click", async () => {
         source_language: sourceLanguage.value,
         target_language: targetLanguage.value,
         system_prompt_id: systemPrompt.value,
+        chunk_chars: Number(chunkChars.value),
       }),
     });
     if (!response.ok) {
@@ -125,6 +159,8 @@ translateButton.addEventListener("click", async () => {
     const decoder = new TextDecoder();
     let buffer = "";
     let finished = false;
+    let outputTokens = 0;
+    let generationSeconds = 0;
     while (true) {
       const { value, done } = await reader.read();
       buffer += decoder.decode(value, { stream: !done });
@@ -134,9 +170,15 @@ translateButton.addEventListener("click", async () => {
         if (!line) continue;
         const event = JSON.parse(line);
         if (event.type === "start") {
+          activeJobId = event.job_id;
+          if (cancelRequested) requestCancellation();
           progressLabel.textContent = `Abschnitt 1 von ${event.total} wird bearbeitet …`;
         } else if (event.type === "chunk") {
           translatedText.value += event.translation;
+          outputTokens += event.output_tokens;
+          generationSeconds += event.elapsed_seconds;
+          const speed = generationSeconds > 0 ? (outputTokens / generationSeconds).toFixed(1) : "–";
+          setMessage(`Durchschnitt: ${speed} Ausgabe-Tokens/s · ohne Wartezeit auf andere Anfragen`);
           updateControls();
           const percent = Math.round(event.completed / event.total * 100);
           translationProgress.value = percent;
@@ -146,9 +188,18 @@ translateButton.addEventListener("click", async () => {
             : `${event.completed} von ${event.total} Abschnitten fertig · Abschnitt ${event.completed + 1} wird bearbeitet …`;
         } else if (event.type === "error") {
           throw new Error(`${event.detail} Bereits übersetzte Abschnitte bleiben sichtbar.`);
+        } else if (event.type === "truncated") {
+          translatedText.value += event.translation;
+          updateControls();
+          throw new Error(event.detail);
+        } else if (event.type === "cancelled") {
+          finished = true;
+          progressLabel.textContent = "Übersetzung abgebrochen";
+          setMessage("Abgebrochen. Bereits fertige Abschnitte bleiben erhalten.");
         } else if (event.type === "done") {
           finished = true;
-          setMessage(`Fertig · ${event.total} Abschnitt${event.total === 1 ? "" : "e"} · ${event.elapsed_seconds} s`);
+          const speed = generationSeconds > 0 ? (outputTokens / generationSeconds).toFixed(1) : "–";
+          setMessage(`Fertig · ${event.total} Abschnitt${event.total === 1 ? "" : "e"} · ${event.elapsed_seconds} s · ${speed} Ausgabe-Tokens/s`);
         }
       }
       if (done) break;
@@ -158,6 +209,9 @@ translateButton.addEventListener("click", async () => {
     setMessage(error.message, true);
   } finally {
     translating = false;
+    activeJobId = null;
+    cancelButton.hidden = true;
+    cancelButton.disabled = false;
     translateButtonText.textContent = "Übersetzen";
     updateControls();
   }
