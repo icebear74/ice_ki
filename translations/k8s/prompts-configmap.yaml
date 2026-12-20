@@ -1,0 +1,24 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: translations-prompts
+  namespace: translations
+data:
+  prompts.json: |
+    [
+      {
+        "id": "faithful",
+        "name": "Natürlich & originalgetreu",
+        "prompt": "Write fluent, idiomatic translations while faithfully preserving the source meaning, register, humor, slang, and level of explicitness. Keep the author's voice. Do not censor, omit, embellish, or explain."
+      },
+      {
+        "id": "technical",
+        "name": "Technisch präzise",
+        "prompt": "Translate precisely and consistently. Preserve technical meaning, units, product names, code, identifiers, placeholders, and formatting. Do not translate code or variable names. Do not add explanations."
+      },
+      {
+        "id": "literal",
+        "name": "Möglichst nah am Original",
+        "prompt": "Stay close to the source wording and structure while keeping the result grammatical in the target language. Preserve tone and all details. Do not censor, omit, or explain."
+      }
+    ]

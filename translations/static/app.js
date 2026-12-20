@@ -1,0 +1,152 @@
+const sourceLanguage = document.querySelector("#sourceLanguage");
+const targetLanguage = document.querySelector("#targetLanguage");
+const systemPrompt = document.querySelector("#systemPrompt");
+const sourceText = document.querySelector("#sourceText");
+const translatedText = document.querySelector("#translatedText");
+const translateButton = document.querySelector("#translateButton");
+const translateButtonText = document.querySelector("#translateButtonText");
+const copyButton = document.querySelector("#copyTranslation");
+const status = document.querySelector("#modelStatus");
+const statusText = document.querySelector("#modelStatusText");
+const message = document.querySelector("#message");
+const characterCount = document.querySelector("#characterCount");
+const refreshPromptsButton = document.querySelector("#refreshPrompts");
+
+let modelReady = false;
+let translating = false;
+
+async function requestJson(path, options = {}) {
+  const response = await fetch(path, options);
+  const payload = await response.json();
+  if (!response.ok) {
+    const detail = payload.detail;
+    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+  }
+  return payload;
+}
+
+async function refreshPrompts() {
+  const previous = systemPrompt.value;
+  const config = await requestJson("/api/config");
+  systemPrompt.replaceChildren();
+  for (const prompt of config.prompts) {
+    const option = document.createElement("option");
+    option.value = prompt.id;
+    option.textContent = prompt.name;
+    systemPrompt.append(option);
+  }
+  if (config.prompts.some((prompt) => prompt.id === previous)) {
+    systemPrompt.value = previous;
+  }
+}
+
+async function refreshStatus() {
+  try {
+    const current = await requestJson("/api/status");
+    modelReady = current.loaded;
+    status.className = `status ${current.state}`;
+    statusText.textContent = current.loaded
+      ? `Bereit · ${current.model}`
+      : current.state === "error"
+        ? "Modell konnte nicht geladen werden"
+        : "Modell lädt …";
+    if (current.error) message.textContent = current.error;
+  } catch (error) {
+    status.className = "status error";
+    statusText.textContent = "Server nicht erreichbar";
+    modelReady = false;
+  }
+  updateControls();
+}
+
+function updateControls() {
+  translateButton.disabled = !modelReady || translating || !sourceText.value.trim();
+  copyButton.disabled = !translatedText.value;
+  document.querySelector("#swapLanguages").disabled = sourceLanguage.value === "auto";
+}
+
+function setMessage(text, isError = false) {
+  message.textContent = text;
+  message.classList.toggle("error", isError);
+}
+
+sourceText.addEventListener("input", () => {
+  characterCount.textContent = `${sourceText.value.length.toLocaleString("de-DE")} / 100.000`;
+  updateControls();
+});
+
+document.querySelector("#swapLanguages").addEventListener("click", () => {
+  const previousSource = sourceLanguage.value;
+  sourceLanguage.value = targetLanguage.value;
+  targetLanguage.value = previousSource;
+  updateControls();
+});
+
+sourceLanguage.addEventListener("change", updateControls);
+targetLanguage.addEventListener("change", updateControls);
+
+translateButton.addEventListener("click", async () => {
+  if (!sourceText.value.trim()) return;
+  translating = true;
+  translatedText.value = "";
+  translateButtonText.textContent = "Übersetze …";
+  setMessage("Text wird abschnittsweise verarbeitet. Das kann bei langen Texten etwas dauern.");
+  updateControls();
+  try {
+    const result = await requestJson("/api/translate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        text: sourceText.value,
+        source_language: sourceLanguage.value,
+        target_language: targetLanguage.value,
+        system_prompt_id: systemPrompt.value,
+      }),
+    });
+    translatedText.value = result.translation;
+    setMessage(`Fertig · ${result.chunks} Abschnitt${result.chunks === 1 ? "" : "e"} · ${result.elapsed_seconds} s`);
+  } catch (error) {
+    setMessage(error.message, true);
+  } finally {
+    translating = false;
+    translateButtonText.textContent = "Übersetzen";
+    updateControls();
+  }
+});
+
+copyButton.addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(translatedText.value);
+    setMessage("Übersetzung in die Zwischenablage kopiert.");
+  } catch (error) {
+    setMessage(`Kopieren fehlgeschlagen: ${error.message}`, true);
+  }
+});
+
+refreshPromptsButton.addEventListener("click", async () => {
+  try {
+    await refreshPrompts();
+    setMessage("Systemprompts aktualisiert.");
+  } catch (error) {
+    setMessage(`Systemprompts konnten nicht geladen werden: ${error.message}`, true);
+  }
+});
+
+async function initialize() {
+  try {
+    await refreshPrompts();
+  } catch (error) {
+    setMessage(`Systemprompts konnten nicht geladen werden: ${error.message}`, true);
+  }
+  await refreshStatus();
+  window.setInterval(async () => {
+    await refreshStatus();
+    try {
+      await refreshPrompts();
+    } catch (error) {
+      setMessage(`Systemprompts konnten nicht aktualisiert werden: ${error.message}`, true);
+    }
+  }, 15_000);
+}
+
+initialize();

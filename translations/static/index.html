@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Ice KI · Übersetzungen</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">ICE KI · LOKAL</p>
+        <h1>Übersetzungen</h1>
+      </div>
+      <div id="modelStatus" class="status loading" role="status">
+        <span class="status-dot"></span>
+        <span id="modelStatusText">Modell lädt …</span>
+      </div>
+    </header>
+
+    <section class="workspace">
+      <div class="toolbar">
+        <label class="field language-field">
+          <span>Von</span>
+          <select id="sourceLanguage" aria-label="Ausgangssprache">
+            <option value="de">Deutsch</option>
+            <option value="en">Englisch</option>
+            <option value="auto">Automatisch erkennen</option>
+          </select>
+        </label>
+        <button id="swapLanguages" class="icon-button" type="button" aria-label="Sprachen tauschen" title="Sprachen tauschen">⇄</button>
+        <label class="field language-field">
+          <span>Nach</span>
+          <select id="targetLanguage" aria-label="Zielsprache">
+            <option value="en">Englisch</option>
+            <option value="de">Deutsch</option>
+          </select>
+        </label>
+        <label class="field prompt-field">
+          <span>Übersetzungsstil</span>
+          <select id="systemPrompt" aria-label="Systemprompt"></select>
+        </label>
+        <button id="refreshPrompts" class="icon-button refresh-button" type="button" aria-label="Systemprompts neu laden" title="Systemprompts neu laden">↻</button>
+      </div>
+
+      <div class="editors">
+        <section class="editor-card">
+          <div class="editor-heading">
+            <label for="sourceText">Originaltext</label>
+            <span id="characterCount" class="counter">0 / 100.000</span>
+          </div>
+          <textarea id="sourceText" maxlength="100000" spellcheck="false" placeholder="Text hier einfügen – auch längere Texte werden abschnittsweise übersetzt …"></textarea>
+        </section>
+        <section class="editor-card result-card">
+          <div class="editor-heading">
+            <label for="translatedText">Übersetzung</label>
+            <button id="copyTranslation" class="text-button" type="button" disabled>Kopieren</button>
+          </div>
+          <textarea id="translatedText" readonly placeholder="Die Übersetzung erscheint hier …"></textarea>
+        </section>
+      </div>
+
+      <footer class="actions">
+        <p id="message" class="message" aria-live="polite">Das Modell wird beim Start heruntergeladen und lokal geladen.</p>
+        <button id="translateButton" class="primary-button" type="button" disabled>
+          <span id="translateButtonText">Übersetzen</span>
+          <span aria-hidden="true">→</span>
+        </button>
+      </footer>
+    </section>
+    <p class="footnote">Hy-MT2-7B · lokal ausgeführt · lange Texte werden in Abschnitte aufgeteilt</p>
+  </main>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

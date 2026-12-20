@@ -1,0 +1,93 @@
+# Lokale Übersetzungen
+
+Eigenständige Weboberfläche für lokale Deutsch↔Englisch-Übersetzungen mit
+Tencent Hy-MT2-7B. Das Modell wird beim ersten Start aus Hugging Face geladen,
+danach im persistenten Cache wiederverwendet. Auf CUDA wird es in 4-Bit
+quantisiert geladen; ohne CUDA läuft es auf der CPU (deutlich langsamer).
+
+## Kubernetes / k3s
+
+Voraussetzung ist ein Kubernetes-Cluster mit NVIDIA Device Plugin, einer
+`nvidia` RuntimeClass und einem Standard-StorageClass für das PVC. Das
+Deployment fordert eine GPU an und verwendet die Tesla P100, sofern sie dem
+Cluster als `nvidia.com/gpu` zur Verfügung steht.
+
+1. Stelle eine Registry bereit, die vom Build-Rechner und den Kubernetes-Nodes
+   erreichbar ist.
+2. Baue und pushe das Image; der erzeugte Manifest-Pfad wird vom Skript
+   ausgegeben:
+
+   ```bash
+   cd translations
+   ./build-and-push.sh 192.168.1.20:5000
+   ```
+
+   `PUSH_REGISTRY` setzt bei Bedarf die Push-Registry separat. `IMAGE_TAG`
+   ändert den Image-Tag.
+3. Wende das Manifest an:
+
+   ```bash
+   kubectl apply -f /tmp/translations-deploy.yaml
+   kubectl apply -f k8s/prompts-configmap.yaml
+   kubectl -n translations rollout status deployment/translations
+   ```
+
+   Das Deployment erzeugt den Namespace zuerst; falls der Pod bis zum
+   Anwenden der ConfigMap wegen des fehlenden Volumes wartet, startet er danach
+   automatisch weiter.
+4. Öffne `http://<k3s-node-ip>:30861`.
+
+Der erste Start lädt die Modellgewichte in das 30-GiB-PVC und kann einige
+Minuten dauern. Der Startup-Probe wartet bis zu 30 Minuten auf das geladene
+Modell. Weitere Starts verwenden den persistenten Cache.
+
+## Systemprompts
+
+Die verfügbaren Prompts werden zentral in `k8s/prompts-configmap.yaml`
+verwaltet. Bearbeite den JSON-Array-Eintrag, wobei jeder Prompt eine eindeutige
+`id`, einen sichtbaren `name` und den Prompttext `prompt` benötigt. Danach:
+
+```bash
+kubectl apply -f k8s/prompts-configmap.yaml
+```
+
+Das Deployment mountet die ConfigMap als Verzeichnis (nicht als `subPath`).
+Kubernetes aktualisiert das projizierte Volume automatisch; die API liest die
+Datei bei jeder Anfrage neu und die Weboberfläche aktualisiert die Auswahl
+automatisch. Die ConfigMap-Änderung wird typischerweise innerhalb etwa einer
+Minute sichtbar. Für ungültige JSON- oder Prompt-Daten meldet die API einen
+Fehler, statt still auf alte Prompts zurückzufallen.
+
+## Lokal starten
+
+Zum Entwickeln benötigt die Umgebung Python 3.11+, PyTorch mit CUDA-Unterstützung
+für die P100 sowie die Pakete aus `requirements.txt`:
+
+```bash
+cd translations
+pip install -r requirements.txt
+PROMPTS_FILE="$PWD/config/prompts.json" uvicorn app:app --host 127.0.0.1 --port 8080
+```
+
+Das erste Laden erfordert Internetzugriff auf Hugging Face. Die Weboberfläche
+steht unter `http://127.0.0.1:8080`.
+
+## Hinweise
+
+- Die Quelle kann auf Deutsch, Englisch oder automatische Erkennung gesetzt
+  werden; das Ziel ist Deutsch oder Englisch.
+- Lange Texte bis 100.000 Zeichen werden in Abschnitte geteilt und nacheinander
+  übersetzt, damit der Kontextspeicher der P100 nicht durch ein einzelnes sehr
+  langes Dokument belegt wird.
+- Die Systemprompts definieren Stiloptionen wie originalgetreu, technisch oder
+  möglichst nah am Wortlaut. Fachbegriffe und Ton lassen sich damit gezielt
+  erhalten.
+- Das Modell wird mit `trust_remote_code=True` von Hugging Face geladen. Der
+  Model-Repository-Code wird daher beim Laden ausgeführt.
+
+## Tests
+
+```bash
+cd translations
+python -m unittest discover -s tests
+```

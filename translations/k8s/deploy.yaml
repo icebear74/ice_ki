@@ -1,0 +1,111 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: translations
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: translations-model-cache
+  namespace: translations
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 30Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: translations
+  namespace: translations
+  labels:
+    app: translations
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: translations
+  template:
+    metadata:
+      labels:
+        app: translations
+    spec:
+      runtimeClassName: nvidia
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: translations
+          image: registry.example.invalid:5000/translations:1.0
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: MODEL_ID
+              value: tencent/Hy-MT2-7B
+            - name: PROMPTS_FILE
+              value: /config/prompts.json
+            - name: HF_HOME
+              value: /data/huggingface
+            - name: TRANSFORMERS_CACHE
+              value: /data/huggingface
+          startupProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+            periodSeconds: 10
+            failureThreshold: 180
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            periodSeconds: 30
+          resources:
+            requests:
+              nvidia.com/gpu: "1"
+              memory: 8Gi
+              cpu: "2"
+              ephemeral-storage: 1Gi
+            limits:
+              nvidia.com/gpu: "1"
+              memory: 16Gi
+              cpu: "8"
+              ephemeral-storage: 3Gi
+          volumeMounts:
+            - name: model-cache
+              mountPath: /data
+            - name: prompts
+              mountPath: /config
+              readOnly: true
+      volumes:
+        - name: model-cache
+          persistentVolumeClaim:
+            claimName: translations-model-cache
+        - name: prompts
+          configMap:
+            name: translations-prompts
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: translations
+  namespace: translations
+spec:
+  type: NodePort
+  selector:
+    app: translations
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      nodePort: 30861

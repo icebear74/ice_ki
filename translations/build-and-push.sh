@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (( $# > 2 )); then
+  echo "Usage: $0 [K3S_REGISTRY_HOST:PORT] [OUTPUT_MANIFEST]" >&2
+  exit 2
+fi
+
+push_registry=${PUSH_REGISTRY:-127.0.0.1:5000}
+pull_registry=${1:-$push_registry}
+tag=${IMAGE_TAG:-1.0}
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+template="${script_dir}/k8s/deploy.yaml"
+output=${2:-/tmp/translations-deploy.yaml}
+
+case "$pull_registry" in
+  ""|*[!a-zA-Z0-9.:-]*) echo "Registry must be a hostname or IP with optional port." >&2; exit 2 ;;
+esac
+case "$tag" in
+  ""|*[!a-zA-Z0-9._-]*) echo "Invalid IMAGE_TAG." >&2; exit 2 ;;
+esac
+if [[ "$output" == "$template" ]]; then
+  echo "Choose an output path other than the source manifest." >&2
+  exit 2
+fi
+if ! curl --fail --silent --show-error --max-time 5 "http://${push_registry}/v2/" > /dev/null; then
+  echo "Push registry not reachable at http://${push_registry}/v2/." >&2
+  exit 1
+fi
+
+image="${push_registry}/translations:${tag}"
+docker build -t "$image" "$script_dir"
+docker push "$image"
+
+placeholder="registry.example.invalid:5000/translations:1.0"
+if ! grep -Fq "$placeholder" "$template"; then
+  echo "Image placeholder not found in $template" >&2
+  exit 1
+fi
+sed "s|${placeholder}|${pull_registry}/translations:${tag}|" "$template" > "$output"
+echo "Pushed $image"
+echo "Manifest: $output"
+echo "Apply with: kubectl apply -f $output"
