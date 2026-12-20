@@ -57,9 +57,13 @@
         <section class="editor-card">
           <div class="editor-heading">
             <label for="sourceText">Originaltext</label>
-            <span id="characterCount" class="counter">0 / 100.000</span>
+            <div class="editor-tools">
+              <span id="characterCount" class="counter">0 / 100.000</span>
+              <button id="editSource" class="text-button" type="button" hidden>Bearbeiten</button>
+            </div>
           </div>
           <textarea id="sourceText" maxlength="100000" spellcheck="false" placeholder="Text hier einfügen – auch längere Texte werden abschnittsweise übersetzt …"></textarea>
+          <div id="sourcePreview" class="source-preview" role="region" aria-label="Originaltext mit Übersetzungsstatus" tabindex="0" hidden></div>
         </section>
         <section class="editor-card result-card">
           <div class="editor-heading">
@@ -68,6 +72,13 @@
               <label class="follow-option" for="followTranslation">
                 <input id="followTranslation" type="checkbox">
                 Live folgen
+              </label>
+              <label class="follow-option" for="followMode">Schritt
+                <select id="followMode" aria-label="Scrollschritt">
+                  <option value="page">Seite</option>
+                  <option value="2">2 Zeilen</option>
+                  <option value="3">3 Zeilen</option>
+                </select>
               </label>
               <button id="copyTranslation" class="text-button" type="button" disabled>Kopieren</button>
             </div>
@@ -82,6 +93,7 @@
           <span id="progressPercent"></span>
         </div>
         <progress id="translationProgress" max="100" value="0" aria-label="Übersetzungsfortschritt"></progress>
+        <small class="progress-note">Grün: abgeschlossene Abschnitte · Hellgrün und „ca.“: grobe Schätzung im laufenden Abschnitt, keine Wortzuordnung.</small>
       </div>
       <footer class="actions">
         <p id="message" class="message" aria-live="polite">Das Modell wird beim Start heruntergeladen und lokal geladen.</p>

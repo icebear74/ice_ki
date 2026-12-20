@@ -18,6 +18,9 @@ const translationProgress = document.querySelector("#translationProgress");
 const chunkChars = document.querySelector("#chunkChars");
 const cancelButton = document.querySelector("#cancelButton");
 const followTranslation = document.querySelector("#followTranslation");
+const followMode = document.querySelector("#followMode");
+const sourcePreview = document.querySelector("#sourcePreview");
+const editSource = document.querySelector("#editSource");
 
 let modelReady = false;
 let translating = false;
@@ -29,15 +32,69 @@ let coveredFraction = 1;
 let chunkLengths = [];
 let currentChunk = 0;
 let sourceLength = 0;
+let sourceCharacters = [];
+let currentOutputChars = 0;
+let previewActive = false;
+
+function sourceScroller() {
+  return previewActive ? sourcePreview : sourceText;
+}
+
+function renderSource(completed, active) {
+  const top = sourcePreview.scrollTop;
+  const completedLength = chunkLengths.slice(0, completed).reduce((a, b) => a + b, 0);
+  const activeLength = active ? (chunkLengths[completed] || 0) : 0;
+  const estimatedLength = activeLength
+    ? Math.min(activeLength - 1, Math.floor(Math.min(0.95, currentOutputChars / activeLength) * activeLength))
+    : 0;
+  const done = document.createElement("span");
+  done.className = "completed";
+  done.textContent = sourceCharacters.slice(0, completedLength).join("");
+  const estimated = document.createElement("span");
+  estimated.className = "estimated";
+  estimated.title = "Geschätzter Fortschritt im aktuellen Abschnitt";
+  estimated.textContent = sourceCharacters.slice(completedLength, completedLength + estimatedLength).join("");
+  const marker = document.createElement("span");
+  marker.className = "source-marker";
+  marker.textContent = "\u200b";
+  const current = document.createElement("span");
+  current.className = "active";
+  current.textContent = sourceCharacters.slice(completedLength + estimatedLength, completedLength + activeLength).join("");
+  const remaining = document.createTextNode(sourceCharacters.slice(completedLength + activeLength).join(""));
+  sourcePreview.replaceChildren(done, estimated, marker, current, remaining);
+  sourcePreview.scrollTop = top;
+}
+
+function updateProgress(active) {
+  const completed = chunkLengths.slice(0, currentChunk).reduce((a, b) => a + b, 0);
+  const activeLength = chunkLengths[currentChunk] || 0;
+  const estimate = active && activeLength
+    ? Math.min(0.95, currentOutputChars / activeLength) * activeLength : 0;
+  const percent = sourceLength ? Math.min(100, (completed + estimate) / sourceLength * 100) : 0;
+  translationProgress.value = percent;
+  progressPercent.textContent = `${estimate ? "ca. " : ""}${percent.toFixed(1).replace(".", ",")} %`;
+  translationProgress.setAttribute("aria-valuetext", estimate
+    ? `Geschätzt ${percent.toFixed(1)} Prozent; abgeschlossene Abschnitte exakt`
+    : `${percent.toFixed(1)} Prozent abgeschlossene Abschnitte`);
+}
+
+editSource.addEventListener("click", () => {
+  if (translating) return;
+  previewActive = false;
+  sourcePreview.hidden = true;
+  sourceText.hidden = false;
+  editSource.hidden = true;
+  sourceText.focus();
+});
 
 function syncScroll(from, to) {
-  if (syncingScroll) return;
+  if (syncingScroll || (translating && followTranslation.checked)) return;
   const fromRange = from.scrollHeight - from.clientHeight;
   const toRange = to.scrollHeight - to.clientHeight;
   if (fromRange <= 0 || toRange <= 0) return;
   syncingScroll = true;
   const fraction = from.scrollTop / fromRange;
-  const mapped = from === sourceText
+  const mapped = from === sourceScroller()
     ? fraction / coveredFraction
     : fraction * coveredFraction;
   to.scrollTop = Math.max(0, Math.min(1, mapped)) * toRange;
@@ -45,7 +102,8 @@ function syncScroll(from, to) {
 }
 
 sourceText.addEventListener("scroll", () => syncScroll(sourceText, translatedText));
-translatedText.addEventListener("scroll", () => syncScroll(translatedText, sourceText));
+sourcePreview.addEventListener("scroll", () => syncScroll(sourcePreview, translatedText));
+translatedText.addEventListener("scroll", () => syncScroll(translatedText, sourceScroller()));
 
 function updateTranslation(text) {
   const top = translatedText.scrollTop;
@@ -65,7 +123,17 @@ function updateTranslation(text) {
 function followLatest() {
   syncingScroll = true;
   translatedText.scrollTop = translatedText.scrollHeight;
-  sourceText.scrollTop = coveredFraction * Math.max(0, sourceText.scrollHeight - sourceText.clientHeight);
+  const current = sourcePreview.querySelector(".source-marker");
+  if (current) {
+    const top = current.getBoundingClientRect().top - sourcePreview.getBoundingClientRect().top + sourcePreview.scrollTop;
+    const lineHeight = parseFloat(getComputedStyle(sourcePreview).lineHeight);
+    if (top < sourcePreview.scrollTop || top >= sourcePreview.scrollTop + sourcePreview.clientHeight - lineHeight * 2) {
+      const step = followMode.value === "page"
+        ? sourcePreview.clientHeight - lineHeight * 2
+        : lineHeight * Number(followMode.value);
+      sourcePreview.scrollTop = top < sourcePreview.scrollTop ? top : sourcePreview.scrollTop + step;
+    }
+  }
   requestAnimationFrame(() => { syncingScroll = false; });
 }
 
@@ -187,7 +255,16 @@ translateButton.addEventListener("click", async () => {
   coveredFraction = 1;
   chunkLengths = [];
   currentChunk = 0;
-  sourceLength = sourceText.value.trim().length;
+  sourceCharacters = Array.from(sourceText.value.trim());
+  sourceLength = sourceCharacters.length;
+  currentOutputChars = 0;
+  previewActive = true;
+  sourceText.hidden = true;
+  sourcePreview.hidden = false;
+  editSource.hidden = false;
+  editSource.disabled = true;
+  sourcePreview.textContent = sourceCharacters.join("");
+  sourcePreview.scrollTop = 0;
   progressWrap.hidden = false;
   translationProgress.value = 0;
   progressLabel.textContent = "Übersetzung wird vorbereitet …";
@@ -229,14 +306,22 @@ translateButton.addEventListener("click", async () => {
         if (event.type === "start") {
           activeJobId = event.job_id;
           chunkLengths = event.chunk_lengths;
+          renderSource(0, true);
+          updateProgress(false);
           if (cancelRequested) requestCancellation();
           progressLabel.textContent = `Abschnitt 1 von ${event.total} wird bearbeitet …`;
         } else if (event.type === "partial") {
-          coveredFraction = Math.min(1, chunkLengths.slice(0, currentChunk + 1).reduce((a, b) => a + b, 0) / sourceLength);
+          currentOutputChars += Array.from(event.text).length;
+          renderSource(currentChunk, true);
+          const completedLength = chunkLengths.slice(0, currentChunk).reduce((a, b) => a + b, 0);
+          coveredFraction = Math.min(1, (completedLength + Math.min(currentOutputChars, (chunkLengths[currentChunk] || 0) * 0.95)) / sourceLength);
+          updateProgress(true);
           updateTranslation(translatedText.value + event.text);
           updateControls();
         } else if (event.type === "chunk") {
           currentChunk = event.completed;
+          currentOutputChars = 0;
+          renderSource(currentChunk, currentChunk < chunkLengths.length);
           coveredFraction = Math.min(1, chunkLengths.slice(0, currentChunk).reduce((a, b) => a + b, 0) / sourceLength);
           updateTranslation(translatedText.value.slice(0, currentPartialStart) + event.translation);
           currentPartialStart = translatedText.value.length;
@@ -245,9 +330,7 @@ translateButton.addEventListener("click", async () => {
           const speed = generationSeconds > 0 ? (outputTokens / generationSeconds).toFixed(1) : "–";
           setMessage(`Durchschnitt: ${speed} Ausgabe-Tokens/s · ohne Wartezeit auf andere Anfragen`);
           updateControls();
-          const percent = Math.round(event.completed / event.total * 100);
-          translationProgress.value = percent;
-          progressPercent.textContent = `${percent} %`;
+          updateProgress(false);
           progressLabel.textContent = event.completed === event.total
             ? `${event.completed} von ${event.total} Abschnitten fertig`
             : `${event.completed} von ${event.total} Abschnitten fertig · Abschnitt ${event.completed + 1} wird bearbeitet …`;
@@ -258,6 +341,8 @@ translateButton.addEventListener("click", async () => {
           updateControls();
           throw new Error(event.detail);
         } else if (event.type === "cancelled") {
+          renderSource(currentChunk, false);
+          updateProgress(false);
           updateTranslation(translatedText.value.slice(0, currentPartialStart));
           finished = true;
           progressLabel.textContent = "Übersetzung abgebrochen";
@@ -272,9 +357,12 @@ translateButton.addEventListener("click", async () => {
     }
     if (!finished || buffer.trim()) throw new Error("Die Verbindung wurde vor Abschluss der Übersetzung unterbrochen. Bereits übersetzte Abschnitte bleiben sichtbar.");
   } catch (error) {
+    renderSource(currentChunk, false);
+    updateProgress(false);
     setMessage(error.message, true);
   } finally {
     translating = false;
+    editSource.disabled = false;
     activeJobId = null;
     cancelButton.hidden = true;
     cancelButton.disabled = false;

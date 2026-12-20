@@ -135,7 +135,13 @@ steht unter `http://127.0.0.1:8080`.
   scrollbaren Inhalt haben. Während eines Abschnitts wird dessen Länge
   geschätzt; das ist keine exakte Satz- oder Absatzzuordnung.
   Mit **Live folgen** scrollt die Ausgabe während der Generierung automatisch
-  zum neuesten Text und das Original zur geschätzten zugehörigen Position.
+  zum neuesten Text und das Original zur geschätzten zugehörigen Position;
+  der Scrollschritt ist wählbar. Im Original sind fertig übersetzte Abschnitte
+  grün, der Fortschritt innerhalb des laufenden Abschnitts hellgrün geschätzt.
+  Die Prozentanzeige nutzt dort ebenfalls nur eine grobe Schätzung anhand der
+  Ausgabelänge; sie ist keine Wortzuordnung und kann beim Abschnittsabschluss
+  korrigiert werden. Über **Bearbeiten** kann der Originaltext nach der
+  Übersetzung wieder bearbeitet werden.
   Ist die Option aus, bleibt die Leseposition erhalten; manuelles Scrollen
   synchronisiert die Ansichten weiterhin.
 - Die Abschnittslänge ist zwischen 4.000, 8.000 und 12.000 Zeichen wählbar.
