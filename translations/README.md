@@ -3,9 +3,9 @@
 Eigenständige Weboberfläche für lokale Deutsch↔Englisch-Übersetzungen mit
 Tencent Hy-MT2-7B. Das Modell wird beim ersten Start aus Hugging Face geladen,
 danach im persistenten Cache wiederverwendet. Auf CUDA wird es standardmäßig
-in 4-Bit quantisiert geladen; alternativ gibt es ein FP16-Deployment ohne
-Quantisierung. Ohne CUDA läuft die 4-Bit-Variante auf der CPU in FP32
-(deutlich langsamer); FP16 benötigt CUDA.
+in 4-Bit quantisiert geladen; alternativ gibt es FP16 ohne Quantisierung und
+Q8 als GGUF mit llama.cpp. Ohne CUDA läuft die 4-Bit-Variante auf der CPU in FP32
+(deutlich langsamer); FP16 und Q8 benötigen CUDA.
 
 ## Kubernetes / k3s
 
@@ -19,7 +19,9 @@ der Pod auf den Node mit diesem lokalen Pfad festgelegt werden.
 
 1. Stelle eine Registry bereit, die vom Build-Rechner und den Kubernetes-Nodes
    erreichbar ist.
-2. Baue und pushe das Image; das Skript erzeugt zwei alternative Manifeste:
+2. Baue und pushe beide Images; das Skript erzeugt drei alternative Manifeste.
+   Der Q8-Build kompiliert llama.cpp für CUDA 12 und die P100 (sm_60) und
+   kann daher länger dauern:
 
    ```bash
    cd translations
@@ -37,16 +39,18 @@ der Pod auf den Node mit diesem lokalen Pfad festgelegt werden.
    kubectl apply -f /tmp/translations-deploy.yaml
    # Alternative: unquantisierte FP16-Gewichte
    kubectl apply -f /tmp/translations-deploy-fp16.yaml
-   # Für beide Varianten:
+   # Alternative: Q8-GGUF mit llama.cpp
+   kubectl apply -f /tmp/translations-deploy-q8.yaml
+   # Für alle Varianten:
    kubectl -n translations rollout status deployment/translations
    ```
 
-   Die beiden `apply`-Befehle sind Alternativen, nicht gleichzeitig nötig.
+   Die drei `apply`-Befehle sind Alternativen, nicht gleichzeitig nötig.
    Sie aktualisieren dasselbe Deployment und denselben Service. Beim Wechsel
    wird der alte Pod beendet, bevor der neue startet (`Recreate`), damit eine
    einzelne GPU ausreicht. Währenddessen ist der Dienst nicht verfügbar.
-   Bei einem selbst angegebenen Ausgabepfad wird `-fp16.yaml` an den Namen
-   ohne abschließendes `.yaml` angehängt.
+   Bei einem selbst angegebenen Ausgabepfad wird `-fp16.yaml` beziehungsweise
+   `-q8.yaml` an den Namen ohne abschließendes `.yaml` angehängt.
 
    Jedes erzeugte Manifest enthält Namespace, Deployment, Service und die
    initiale ConfigMap mit Übersetzungsprompts. Ein separates Anwenden der
@@ -67,6 +71,20 @@ angezeigt; es gibt keinen automatischen Wechsel auf CPU oder 4-Bit. Bei
 Speichermangel lässt sich die Abschnittslänge verkleinern oder das 4-Bit-
 Manifest wieder anwenden. Für einen fairen Geschwindigkeitsvergleich verwende
 denselben Text, dieselbe Abschnittslänge und keine weiteren GPU-Anwendungen.
+
+Q8 verwendet `unsloth/Hy-MT2-7B-GGUF` und lädt beim ersten Start zusätzlich
+die rund 8 GB große Datei `Hy-MT2-7B-Q8_0.gguf` in den gleichen Host-Cache.
+Hinzu kommen GPU-Speicher für Kontext und Laufzeit; wie viel für Plex frei
+bleibt und wie schnell die Übersetzung ist, muss auf der P100 gemessen
+werden. Q8 benötigt CUDA und einen kompatiblen NVIDIA-Treiber; es weicht bei
+Fehlern nicht automatisch auf CPU oder 4-Bit aus.
+
+Für Q8 sind standardmäßig **8192 Kontext-Tokens insgesamt** für Eingabe und
+Ausgabe reserviert, davon höchstens 4096 Ausgabe-Tokens. Das sind keine
+Zeichen. Bei Erreichen der Kontext- oder Ausgabegrenze wird gewarnt; wähle
+eine kleinere Abschnittslänge. `Q8_CONTEXT_TOKENS` kann im Q8-Deployment
+angepasst werden, ein größerer Wert benötigt aber mehr VRAM. Die angezeigte
+Tokenrate bei Q8 ist wegen Streaming und Tokenzusammenfassung näherungsweise.
 
 ### CPU-Nutzung
 
@@ -190,7 +208,8 @@ steht unter `http://127.0.0.1:8080`.
   möglichst nah am Wortlaut. Fachbegriffe und Ton lassen sich damit gezielt
   erhalten.
 - Das Modell wird mit `trust_remote_code=True` von Hugging Face geladen. Der
-  Model-Repository-Code wird daher beim Laden ausgeführt.
+  Model-Repository-Code wird bei 4-Bit und FP16 daher beim Laden ausgeführt.
+  Q8 verwendet stattdessen eine GGUF-Datei ohne Hugging-Face-Modellcode.
 
 ## Tests
 

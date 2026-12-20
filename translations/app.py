@@ -34,7 +34,12 @@ PROMPTS_FILE = Path(os.getenv("PROMPTS_FILE", str(APP_DIR / "config" / "prompts.
 MODEL_ID = os.getenv("MODEL_ID", "tencent/Hy-MT2-7B")
 MODEL_PRECISION = os.getenv("MODEL_PRECISION", "4bit")
 logger = logging.getLogger(__name__)
-runtime = TranslationRuntime(MODEL_ID, MODEL_PRECISION)
+if MODEL_PRECISION == "q8":
+    from q8_runtime import Q8TranslationRuntime
+
+    runtime = Q8TranslationRuntime(MODEL_ID, int(os.getenv("Q8_CONTEXT_TOKENS", "8192")))
+else:
+    runtime = TranslationRuntime(MODEL_ID, MODEL_PRECISION)
 active_translations: dict[str, threading.Event] = {}
 
 
@@ -137,7 +142,7 @@ async def translate(payload: TranslateRequest) -> dict[str, object]:
     except TranslationTruncated as exc:
         raise HTTPException(
             status_code=422,
-            detail="Die Ausgabegrenze wurde erreicht; bitte eine kleinere Abschnittslänge wählen.",
+            detail="Die Ausgabe- oder Kontextgrenze wurde erreicht; bitte eine kleinere Abschnittslänge wählen.",
         ) from exc
     except Exception as exc:
         logger.exception("Translation failed.")
@@ -206,7 +211,7 @@ async def translate_stream(payload: TranslateRequest) -> StreamingResponse:
                     yield json.dumps({
                         "type": "truncated",
                         "translation": exc.partial,
-                        "detail": f"Abschnitt {index} hat die Ausgabegrenze erreicht und ist möglicherweise unvollständig. Bitte mit kleinerer Abschnittslänge erneut übersetzen.",
+                        "detail": f"Abschnitt {index} hat die Ausgabe- oder Kontextgrenze erreicht und ist möglicherweise unvollständig. Bitte mit kleinerer Abschnittslänge erneut übersetzen.",
                     }, ensure_ascii=False) + "\n"
                     return
                 except Exception:

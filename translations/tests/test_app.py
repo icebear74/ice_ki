@@ -9,10 +9,36 @@ from pathlib import Path
 from unittest.mock import PropertyMock, patch
 
 import app
+from q8_runtime import Q8TranslationRuntime
 from runtime import TranslationCancelled, TranslationResult, TranslationTruncated
 
 
 class TranslationApiTests(unittest.IsolatedAsyncioTestCase):
+    async def test_q8_streams_through_existing_api(self) -> None:
+        runtime = Q8TranslationRuntime("example/model")
+        runtime._state = "ready"
+
+        class FakeModel:
+            n_tokens = 10
+
+            def create_chat_completion(self, **kwargs):
+                yield {"choices": [{"delta": {"role": "assistant"}, "finish_reason": None}]}
+                self.n_tokens = 11
+                yield {"choices": [{"delta": {"content": "Hallo"}, "finish_reason": None}]}
+                yield {"choices": [{"delta": {}, "finish_reason": "stop"}]}
+
+        runtime._model = FakeModel()
+        request = app.TranslateRequest(text="Hello", target_language="de", system_prompt_id="custom")
+        with (
+            patch.object(app, "runtime", runtime),
+            patch.object(app, "prepare_translation", return_value=("style", [("Hello", "")])),
+        ):
+            response = await app.translate_stream(request)
+            events = [json.loads(part) async for part in response.body_iterator]
+        self.assertEqual([event["type"] for event in events], ["start", "partial", "chunk", "done"])
+        self.assertEqual(events[1]["text"], "Hallo")
+        self.assertEqual(events[2]["translation"], "Hallo")
+
     async def test_config_reads_updated_prompts(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "prompts.json"

@@ -10,7 +10,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py runtime.py ./
+COPY app.py runtime.py q8_runtime.py ./
 COPY static ./static
 COPY config ./config
 

@@ -14,6 +14,7 @@ template="${script_dir}/k8s/deploy.yaml"
 prompts_config="${script_dir}/k8s/prompts-configmap.yaml"
 output=${2:-/tmp/translations-deploy.yaml}
 fp16_output="${output%.yaml}-fp16.yaml"
+q8_output="${output%.yaml}-q8.yaml"
 data_dir=/mnt/data/translation
 
 case "$pull_registry" in
@@ -23,7 +24,8 @@ case "$tag" in
   ""|*[!a-zA-Z0-9._-]*) echo "Invalid IMAGE_TAG." >&2; exit 2 ;;
 esac
 if [[ "$output" == "$fp16_output" || "$output" == "$template" || "$output" == "$prompts_config" ||
-      "$fp16_output" == "$template" || "$fp16_output" == "$prompts_config" ]]; then
+      "$fp16_output" == "$template" || "$fp16_output" == "$prompts_config" ||
+      "$q8_output" == "$template" || "$q8_output" == "$prompts_config" ]]; then
   echo "Choose an output path other than the source manifests." >&2
   exit 2
 fi
@@ -55,6 +57,10 @@ if ! grep -Fq 'value: "4bit"' "$template"; then
   echo "Precision placeholder not found in $template" >&2
   exit 1
 fi
+if ! grep -Fq 'value: tencent/Hy-MT2-7B' "$template"; then
+  echo "Model placeholder not found in $template" >&2
+  exit 1
+fi
 {
   sed "s|${placeholder}|${pull_registry}/translations:${tag}|" "$template"
   printf '\n---\n'
@@ -67,6 +73,21 @@ fi
   cat "$prompts_config"
 } > "$fp16_output"
 echo "Pushed $image"
+echo "4-bit: kubectl apply -f $output"
+echo "FP16:  kubectl apply -f $fp16_output"
+
+q8_image="${push_registry}/translations:${tag}-q8"
+docker build -f "$script_dir/Dockerfile.q8" -t "$q8_image" "$script_dir"
+docker push "$q8_image"
+{
+  sed -e "s|${placeholder}|${pull_registry}/translations:${tag}-q8|" \
+      -e 's|value: "4bit"|value: "q8"|' \
+      -e 's|value: tencent/Hy-MT2-7B|value: unsloth/Hy-MT2-7B-GGUF|' "$template"
+  printf '\n---\n'
+  cat "$prompts_config"
+} > "$q8_output"
+echo "Pushed $q8_image"
 echo "Choose ONE deployment (switching replaces the existing deployment):"
 echo "4-bit: kubectl apply -f $output"
 echo "FP16:  kubectl apply -f $fp16_output"
+echo "Q8:    kubectl apply -f $q8_output"
