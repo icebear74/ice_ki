@@ -12,6 +12,9 @@ metadata:
     app: translations
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
+    rollingUpdate: null
   selector:
     matchLabels:
       app: translations
@@ -36,6 +39,8 @@ spec:
           env:
             - name: MODEL_ID
               value: tencent/Hy-MT2-7B
+            - name: MODEL_PRECISION
+              value: "4bit"
             - name: PROMPTS_FILE
               value: /config/prompts.json
             - name: HF_HOME

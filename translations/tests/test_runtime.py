@@ -87,6 +87,75 @@ class ModelLoadingStatusTests(unittest.TestCase):
         self.assertEqual(runtime.status["phase"], "ready")
         self.assertTrue(any("Loading tokenizer" in line for line in logs.output))
         self.assertTrue(any("Loading test/model on CUDA" in line for line in logs.output))
+        self.assertIn("quantization_config", model_loader.call_args.kwargs)
+
+    def test_fp16_loads_without_quantization_on_gpu(self) -> None:
+        runtime = TranslationRuntime("test/model", "fp16")
+        torch = types.ModuleType("torch")
+        torch.cuda = types.SimpleNamespace(is_available=lambda: True)
+        torch.float16 = "float16"
+        transformers = types.ModuleType("transformers")
+        transformers.AutoTokenizer = types.SimpleNamespace(from_pretrained=Mock())
+        model_loader = Mock()
+        transformers.AutoModelForCausalLM = types.SimpleNamespace(from_pretrained=model_loader)
+        transformers.BitsAndBytesConfig = Mock()
+        with patch.dict(sys.modules, {"torch": torch, "transformers": transformers}):
+            runtime.load()
+        self.assertEqual(runtime.status["state"], "ready")
+        self.assertEqual(runtime.status["precision"], "fp16")
+        self.assertEqual(model_loader.call_args.kwargs["dtype"], "float16")
+        self.assertEqual(model_loader.call_args.kwargs["device_map"], {"": 0})
+        self.assertNotIn("quantization_config", model_loader.call_args.kwargs)
+        transformers.BitsAndBytesConfig.assert_not_called()
+
+    def test_default_still_falls_back_to_fp32_on_cpu(self) -> None:
+        runtime = TranslationRuntime("test/model")
+        torch = types.ModuleType("torch")
+        torch.cuda = types.SimpleNamespace(is_available=lambda: False)
+        torch.float32 = "float32"
+        transformers = types.ModuleType("transformers")
+        transformers.AutoTokenizer = types.SimpleNamespace(from_pretrained=Mock())
+        model_loader = Mock()
+        transformers.AutoModelForCausalLM = types.SimpleNamespace(from_pretrained=model_loader)
+        transformers.BitsAndBytesConfig = Mock()
+        with patch.dict(sys.modules, {"torch": torch, "transformers": transformers}):
+            with self.assertLogs("uvicorn.error", level="WARNING"):
+                runtime.load()
+        self.assertEqual(runtime.status["state"], "ready")
+        self.assertEqual(model_loader.call_args.kwargs["dtype"], "float32")
+        self.assertEqual(model_loader.call_args.kwargs["device_map"], "cpu")
+
+    def test_fp16_fails_explicitly_without_cuda_or_when_gpu_is_full(self) -> None:
+        torch = types.ModuleType("torch")
+        torch.cuda = types.SimpleNamespace(is_available=lambda: False)
+        torch.float16 = "float16"
+        transformers = types.ModuleType("transformers")
+        transformers.AutoTokenizer = types.SimpleNamespace(from_pretrained=Mock())
+        model_loader = Mock(side_effect=RuntimeError("CUDA out of memory"))
+        transformers.AutoModelForCausalLM = types.SimpleNamespace(from_pretrained=model_loader)
+        transformers.BitsAndBytesConfig = Mock()
+        with patch.dict(sys.modules, {"torch": torch, "transformers": transformers}):
+            runtime = TranslationRuntime("test/model", "fp16")
+            with self.assertLogs("uvicorn.error", level="ERROR"):
+                runtime.load()
+            self.assertEqual(runtime.status["state"], "error")
+            self.assertIn("requires CUDA", runtime.status["error"])
+            model_loader.assert_not_called()
+
+            torch.cuda.is_available = lambda: True
+            runtime = TranslationRuntime("test/model", "fp16")
+            with self.assertLogs("uvicorn.error", level="ERROR"):
+                runtime.load()
+            self.assertEqual(runtime.status["state"], "error")
+            self.assertIn("out of memory", runtime.status["error"])
+            self.assertEqual(model_loader.call_count, 1)
+
+    def test_invalid_precision_fails(self) -> None:
+        runtime = TranslationRuntime("test/model", "fp8")
+        with self.assertLogs("uvicorn.error", level="ERROR"):
+            runtime.load()
+        self.assertEqual(runtime.status["state"], "error")
+        self.assertIn("Unsupported MODEL_PRECISION", runtime.status["error"])
 
     def test_failure_retains_phase_and_error(self) -> None:
         runtime = TranslationRuntime("test/model")

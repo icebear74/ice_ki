@@ -13,6 +13,7 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 template="${script_dir}/k8s/deploy.yaml"
 prompts_config="${script_dir}/k8s/prompts-configmap.yaml"
 output=${2:-/tmp/translations-deploy.yaml}
+fp16_output="${output%.yaml}-fp16.yaml"
 data_dir=/mnt/data/translation
 
 case "$pull_registry" in
@@ -21,7 +22,8 @@ esac
 case "$tag" in
   ""|*[!a-zA-Z0-9._-]*) echo "Invalid IMAGE_TAG." >&2; exit 2 ;;
 esac
-if [[ "$output" == "$template" || "$output" == "$prompts_config" ]]; then
+if [[ "$output" == "$fp16_output" || "$output" == "$template" || "$output" == "$prompts_config" ||
+      "$fp16_output" == "$template" || "$fp16_output" == "$prompts_config" ]]; then
   echo "Choose an output path other than the source manifests." >&2
   exit 2
 fi
@@ -49,11 +51,22 @@ if ! grep -Fq "$placeholder" "$template"; then
   echo "Image placeholder not found in $template" >&2
   exit 1
 fi
+if ! grep -Fq 'value: "4bit"' "$template"; then
+  echo "Precision placeholder not found in $template" >&2
+  exit 1
+fi
 {
   sed "s|${placeholder}|${pull_registry}/translations:${tag}|" "$template"
   printf '\n---\n'
   cat "$prompts_config"
 } > "$output"
+{
+  sed -e "s|${placeholder}|${pull_registry}/translations:${tag}|" \
+      -e 's|value: "4bit"|value: "fp16"|' "$template"
+  printf '\n---\n'
+  cat "$prompts_config"
+} > "$fp16_output"
 echo "Pushed $image"
-echo "Manifest: $output"
-echo "Apply with: kubectl apply -f $output"
+echo "Choose ONE deployment (switching replaces the existing deployment):"
+echo "4-bit: kubectl apply -f $output"
+echo "FP16:  kubectl apply -f $fp16_output"

@@ -32,8 +32,9 @@ from runtime import (
 APP_DIR = Path(__file__).resolve().parent
 PROMPTS_FILE = Path(os.getenv("PROMPTS_FILE", str(APP_DIR / "config" / "prompts.json")))
 MODEL_ID = os.getenv("MODEL_ID", "tencent/Hy-MT2-7B")
+MODEL_PRECISION = os.getenv("MODEL_PRECISION", "4bit")
 logger = logging.getLogger(__name__)
-runtime = TranslationRuntime(MODEL_ID)
+runtime = TranslationRuntime(MODEL_ID, MODEL_PRECISION)
 active_translations: dict[str, threading.Event] = {}
 
 

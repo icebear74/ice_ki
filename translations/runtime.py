@@ -123,8 +123,9 @@ def build_system_message(source_language: str, target_language: str, style_promp
 
 
 class TranslationRuntime:
-    def __init__(self, model_id: str = "tencent/Hy-MT2-7B") -> None:
+    def __init__(self, model_id: str = "tencent/Hy-MT2-7B", precision: str = "4bit") -> None:
         self.model_id = model_id
+        self.precision = precision
         self._lock = threading.Lock()
         self._model: Any = None
         self._tokenizer: Any = None
@@ -147,10 +148,13 @@ class TranslationRuntime:
                 "loaded": self._state == "ready",
                 "error": self._error,
                 "model": self.model_id,
+                "precision": self.precision,
             }
 
     def load(self) -> None:
         try:
+            if self.precision not in ("4bit", "fp16"):
+                raise ValueError(f"Unsupported MODEL_PRECISION: {self.precision!r}; use 4bit or fp16.")
             self._set_phase("imports", "Importing PyTorch and Transformers.")
             import torch
             from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
@@ -164,24 +168,29 @@ class TranslationRuntime:
                 trust_remote_code=True,
             )
             if torch.cuda.is_available():
+                precision_label = "4-bit" if self.precision == "4bit" else "FP16"
                 self._set_phase(
                     "model",
-                    f"Loading {self.model_id} on CUDA in 4-bit; model files may need to be downloaded.",
+                    f"Loading {self.model_id} on CUDA in {precision_label}; model files may need to be downloaded.",
                 )
-                quantization_config = BitsAndBytesConfig(
-                    load_in_4bit=True,
-                    bnb_4bit_quant_type="nf4",
-                    bnb_4bit_use_double_quant=True,
-                    bnb_4bit_compute_dtype=torch.float16,
-                )
+                model_options = {}
+                if self.precision == "4bit":
+                    model_options["quantization_config"] = BitsAndBytesConfig(
+                        load_in_4bit=True,
+                        bnb_4bit_quant_type="nf4",
+                        bnb_4bit_use_double_quant=True,
+                        bnb_4bit_compute_dtype=torch.float16,
+                    )
                 self._model = AutoModelForCausalLM.from_pretrained(
                     self.model_id,
                     dtype=torch.float16,
                     device_map={"": 0},
-                    quantization_config=quantization_config,
                     trust_remote_code=True,
+                    **model_options,
                 )
             else:
+                if self.precision == "fp16":
+                    raise RuntimeError("MODEL_PRECISION=fp16 requires CUDA; no GPU is available.")
                 logger.warning("CUDA is unavailable; loading the model on CPU in float32.")
                 self._set_phase(
                     "model",

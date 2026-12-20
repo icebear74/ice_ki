@@ -2,8 +2,10 @@
 
 Eigenständige Weboberfläche für lokale Deutsch↔Englisch-Übersetzungen mit
 Tencent Hy-MT2-7B. Das Modell wird beim ersten Start aus Hugging Face geladen,
-danach im persistenten Cache wiederverwendet. Auf CUDA wird es in 4-Bit
-quantisiert geladen; ohne CUDA läuft es auf der CPU (deutlich langsamer).
+danach im persistenten Cache wiederverwendet. Auf CUDA wird es standardmäßig
+in 4-Bit quantisiert geladen; alternativ gibt es ein FP16-Deployment ohne
+Quantisierung. Ohne CUDA läuft die 4-Bit-Variante auf der CPU in FP32
+(deutlich langsamer); FP16 benötigt CUDA.
 
 ## Kubernetes / k3s
 
@@ -17,8 +19,7 @@ der Pod auf den Node mit diesem lokalen Pfad festgelegt werden.
 
 1. Stelle eine Registry bereit, die vom Build-Rechner und den Kubernetes-Nodes
    erreichbar ist.
-2. Baue und pushe das Image; der erzeugte Manifest-Pfad wird vom Skript
-   ausgegeben:
+2. Baue und pushe das Image; das Skript erzeugt zwei alternative Manifeste:
 
    ```bash
    cd translations
@@ -29,21 +30,43 @@ der Pod auf den Node mit diesem lokalen Pfad festgelegt werden.
    `10001:10001` mit Schreibrechten für den App-Container (bei Bedarf über
    `sudo`). `PUSH_REGISTRY` setzt bei Bedarf die Push-Registry separat.
    `IMAGE_TAG` ändert den Image-Tag.
-3. Wende das Manifest an:
+3. Wähle **eine** Variante und wende ihr Manifest an:
 
    ```bash
+   # Standard: 4-Bit-Gewichte, FP16-Berechnung
    kubectl apply -f /tmp/translations-deploy.yaml
+   # Alternative: unquantisierte FP16-Gewichte
+   kubectl apply -f /tmp/translations-deploy-fp16.yaml
+   # Für beide Varianten:
    kubectl -n translations rollout status deployment/translations
    ```
 
-   Das erzeugte Manifest enthält Namespace, Deployment, Service und die
+   Die beiden `apply`-Befehle sind Alternativen, nicht gleichzeitig nötig.
+   Sie aktualisieren dasselbe Deployment und denselben Service. Beim Wechsel
+   wird der alte Pod beendet, bevor der neue startet (`Recreate`), damit eine
+   einzelne GPU ausreicht. Währenddessen ist der Dienst nicht verfügbar.
+   Bei einem selbst angegebenen Ausgabepfad wird `-fp16.yaml` an den Namen
+   ohne abschließendes `.yaml` angehängt.
+
+   Jedes erzeugte Manifest enthält Namespace, Deployment, Service und die
    initiale ConfigMap mit Übersetzungsprompts. Ein separates Anwenden der
-   ConfigMap ist beim ersten Deployment nicht mehr nötig.
+   ConfigMap ist beim ersten Deployment nicht mehr nötig. Beim erneuten
+   Anwenden werden die Prompts aus dem Manifest übernommen; Änderungen, die
+   nur direkt im Cluster vorgenommen wurden, können dabei überschrieben werden.
 4. Öffne `http://<k3s-node-ip>:30861`.
 
 Der erste Start lädt die Modellgewichte nach `/mnt/data/translation` und kann
 einige Minuten dauern. Der Startup-Probe wartet bis zu 30 Minuten auf das
 geladene Modell. Weitere Starts verwenden den persistenten Cache.
+
+Die FP16-Variante benötigt erheblich mehr GPU-Speicher: Allein die Gewichte
+belegen bei etwa 7 Milliarden Parametern grob 14 GB; Kontext, Ausgabe und
+Laufzeit benötigen zusätzlich VRAM. Ob das auf der P100 mit 16 GB für den
+gewählten Text passt, muss gemessen werden. Ein CUDA-Speicherfehler wird
+angezeigt; es gibt keinen automatischen Wechsel auf CPU oder 4-Bit. Bei
+Speichermangel lässt sich die Abschnittslänge verkleinern oder das 4-Bit-
+Manifest wieder anwenden. Für einen fairen Geschwindigkeitsvergleich verwende
+denselben Text, dieselbe Abschnittslänge und keine weiteren GPU-Anwendungen.
 
 ### CPU-Nutzung
 
@@ -74,7 +97,8 @@ curl http://127.0.0.1:18080/api/status
 ```
 
 `state` ist `loading`, `ready` oder `error`; `phase` zeigt, ob Bibliotheken,
-Tokenizer oder Modell geladen werden. Bei `error` enthält `error` die
+Tokenizer oder Modell geladen werden, `precision` die gewählte Variante.
+Bei `error` enthält `error` die
 Fehlermeldung. Die Dateigröße unter `/mnt/data/translation/huggingface`
 kann während des Downloads wachsen. Nach 30 Minuten ohne erfolgreichen Start
 startet Kubernetes den Container wegen der Startup-Probe neu.
@@ -115,6 +139,9 @@ cd translations
 pip install -r requirements.txt
 PROMPTS_FILE="$PWD/config/prompts.json" uvicorn app:app --host 127.0.0.1 --port 8080
 ```
+
+Mit `MODEL_PRECISION=fp16` wird auch lokal die FP16-Variante gewählt; ohne
+diese Einstellung gilt `4bit`.
 
 Das erste Laden erfordert Internetzugriff auf Hugging Face. Die Weboberfläche
 steht unter `http://127.0.0.1:8080`.

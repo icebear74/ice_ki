@@ -15,7 +15,7 @@ class BuildScriptTests(unittest.TestCase):
                 stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
                 stub.chmod(0o755)
             output = temporary / "deploy.yaml"
-            subprocess.run(
+            result = subprocess.run(
                 ["bash", str(app_dir / "build-and-push.sh"), "registry.local:5000", str(output)],
                 env={**os.environ, "PATH": f"{temporary}:{os.environ['PATH']}", "IMAGE_TAG": "test"},
                 check=True,
@@ -29,6 +29,14 @@ class BuildScriptTests(unittest.TestCase):
             ))
             self.assertIn("kind: ConfigMap", manifest)
             self.assertIn("name: translations-prompts", manifest)
+            fp16_output = temporary / "deploy-fp16.yaml"
+            fp16_manifest = fp16_output.read_text(encoding="utf-8")
+            self.assertIn('value: "4bit"', manifest)
+            self.assertIn('value: "fp16"', fp16_manifest)
+            self.assertEqual(fp16_manifest.replace('value: "fp16"', 'value: "4bit"'), manifest)
+            self.assertIn(f"kubectl apply -f {output}", result.stdout)
+            self.assertIn(f"kubectl apply -f {fp16_output}", result.stdout)
+            self.assertIn("type: Recreate", fp16_manifest)
 
 
 if __name__ == "__main__":
