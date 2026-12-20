@@ -12,6 +12,7 @@ tag=${IMAGE_TAG:-1.0}
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 template="${script_dir}/k8s/deploy.yaml"
 output=${2:-/tmp/translations-deploy.yaml}
+data_dir=/mnt/data/translation
 
 case "$pull_registry" in
   ""|*[!a-zA-Z0-9.:-]*) echo "Registry must be a hostname or IP with optional port." >&2; exit 2 ;;
@@ -23,6 +24,16 @@ if [[ "$output" == "$template" ]]; then
   echo "Choose an output path other than the source manifest." >&2
   exit 2
 fi
+
+if (( EUID == 0 )); then
+  install -d -o 10001 -g 10001 -m 0770 "$data_dir"
+elif command -v sudo > /dev/null 2>&1; then
+  sudo install -d -o 10001 -g 10001 -m 0770 "$data_dir"
+else
+  echo "sudo is required to create $data_dir for Kubernetes UID/GID 10001." >&2
+  exit 1
+fi
+
 if ! curl --fail --silent --show-error --max-time 5 "http://${push_registry}/v2/" > /dev/null; then
   echo "Push registry not reachable at http://${push_registry}/v2/." >&2
   exit 1

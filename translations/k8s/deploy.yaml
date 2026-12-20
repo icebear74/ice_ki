@@ -3,18 +3,6 @@ kind: Namespace
 metadata:
   name: translations
 ---
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: translations-model-cache
-  namespace: translations
-spec:
-  accessModes:
-    - ReadWriteOnce
-  resources:
-    requests:
-      storage: 30Gi
----
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -89,8 +77,9 @@ spec:
               readOnly: true
       volumes:
         - name: model-cache
-          persistentVolumeClaim:
-            claimName: translations-model-cache
+          hostPath:
+            path: /mnt/data/translation
+            type: DirectoryOrCreate
         - name: prompts
           configMap:
             name: translations-prompts

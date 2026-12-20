@@ -7,10 +7,13 @@ quantisiert geladen; ohne CUDA läuft es auf der CPU (deutlich langsamer).
 
 ## Kubernetes / k3s
 
-Voraussetzung ist ein Kubernetes-Cluster mit NVIDIA Device Plugin, einer
-`nvidia` RuntimeClass und einem Standard-StorageClass für das PVC. Das
-Deployment fordert eine GPU an und verwendet die Tesla P100, sofern sie dem
-Cluster als `nvidia.com/gpu` zur Verfügung steht.
+Voraussetzung ist ein Kubernetes-Cluster mit NVIDIA Device Plugin und einer
+`nvidia` RuntimeClass. Das Deployment fordert eine GPU an und verwendet die
+Tesla P100, sofern sie dem Cluster als `nvidia.com/gpu` zur Verfügung steht.
+Der Modellcache liegt auf dem Kubernetes-Node unter `/mnt/data/translation`
+und wird als `hostPath` in den Container gemountet. Führe das Buildskript auf
+diesem Node aus, damit der Pfad dort angelegt wird. Bei mehreren Nodes muss
+der Pod auf den Node mit diesem lokalen Pfad festgelegt werden.
 
 1. Stelle eine Registry bereit, die vom Build-Rechner und den Kubernetes-Nodes
    erreichbar ist.
@@ -22,8 +25,10 @@ Cluster als `nvidia.com/gpu` zur Verfügung steht.
    ./build-and-push.sh 192.168.1.20:5000
    ```
 
-   `PUSH_REGISTRY` setzt bei Bedarf die Push-Registry separat. `IMAGE_TAG`
-   ändert den Image-Tag.
+   Das Skript legt `/mnt/data/translation` an und setzt Owner/Gruppe auf
+   `10001:10001` mit Schreibrechten für den App-Container (bei Bedarf über
+   `sudo`). `PUSH_REGISTRY` setzt bei Bedarf die Push-Registry separat.
+   `IMAGE_TAG` ändert den Image-Tag.
 3. Wende das Manifest an:
 
    ```bash
@@ -37,9 +42,9 @@ Cluster als `nvidia.com/gpu` zur Verfügung steht.
    automatisch weiter.
 4. Öffne `http://<k3s-node-ip>:30861`.
 
-Der erste Start lädt die Modellgewichte in das 30-GiB-PVC und kann einige
-Minuten dauern. Der Startup-Probe wartet bis zu 30 Minuten auf das geladene
-Modell. Weitere Starts verwenden den persistenten Cache.
+Der erste Start lädt die Modellgewichte nach `/mnt/data/translation` und kann
+einige Minuten dauern. Der Startup-Probe wartet bis zu 30 Minuten auf das
+geladene Modell. Weitere Starts verwenden den persistenten Cache.
 
 ## Systemprompts
 
