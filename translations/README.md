@@ -45,6 +45,16 @@ Der erste Start lädt die Modellgewichte nach `/mnt/data/translation` und kann
 einige Minuten dauern. Der Startup-Probe wartet bis zu 30 Minuten auf das
 geladene Modell. Weitere Starts verwenden den persistenten Cache.
 
+### CPU-Nutzung
+
+Das Deployment erlaubt dem Container bis zu 28 logische CPUs; die
+CPU-Anforderung bleibt bei 2. OpenMP und MKL sind über `OMP_NUM_THREADS`
+und `MKL_NUM_THREADS` auf jeweils 14 Threads eingestellt. Die Werte lassen
+sich im Deployment anpassen und reservieren keine physischen Kerne.
+Ob zusätzliche Threads die Übersetzung beschleunigen, hängt von den
+CPU-Arbeiten, der GPU und der Speicherauslastung ab; 14 Threads bedeuten
+nicht, dass immer 14 Kerne ausgelastet werden.
+
 ### Modellstart prüfen
 
 `503` bei `/health/ready` bedeutet, dass das Modell noch nicht bereit ist.

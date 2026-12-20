@@ -42,6 +42,10 @@ spec:
               value: /data/huggingface
             - name: TRANSFORMERS_CACHE
               value: /data/huggingface
+            - name: OMP_NUM_THREADS
+              value: "14"
+            - name: MKL_NUM_THREADS
+              value: "14"
           startupProbe:
             httpGet:
               path: /health/ready
@@ -67,7 +71,7 @@ spec:
             limits:
               nvidia.com/gpu: "1"
               memory: 16Gi
-              cpu: "8"
+              cpu: "28"
               ephemeral-storage: 3Gi
           volumeMounts:
             - name: model-cache
