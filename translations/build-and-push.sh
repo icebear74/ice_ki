@@ -11,6 +11,7 @@ pull_registry=${1:-$push_registry}
 tag=${IMAGE_TAG:-1.0}
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 template="${script_dir}/k8s/deploy.yaml"
+prompts_config="${script_dir}/k8s/prompts-configmap.yaml"
 output=${2:-/tmp/translations-deploy.yaml}
 data_dir=/mnt/data/translation
 
@@ -20,8 +21,8 @@ esac
 case "$tag" in
   ""|*[!a-zA-Z0-9._-]*) echo "Invalid IMAGE_TAG." >&2; exit 2 ;;
 esac
-if [[ "$output" == "$template" ]]; then
-  echo "Choose an output path other than the source manifest." >&2
+if [[ "$output" == "$template" || "$output" == "$prompts_config" ]]; then
+  echo "Choose an output path other than the source manifests." >&2
   exit 2
 fi
 
@@ -48,7 +49,11 @@ if ! grep -Fq "$placeholder" "$template"; then
   echo "Image placeholder not found in $template" >&2
   exit 1
 fi
-sed "s|${placeholder}|${pull_registry}/translations:${tag}|" "$template" > "$output"
+{
+  sed "s|${placeholder}|${pull_registry}/translations:${tag}|" "$template"
+  printf '\n---\n'
+  cat "$prompts_config"
+} > "$output"
 echo "Pushed $image"
 echo "Manifest: $output"
 echo "Apply with: kubectl apply -f $output"

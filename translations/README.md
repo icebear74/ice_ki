@@ -33,13 +33,12 @@ der Pod auf den Node mit diesem lokalen Pfad festgelegt werden.
 
    ```bash
    kubectl apply -f /tmp/translations-deploy.yaml
-   kubectl apply -f k8s/prompts-configmap.yaml
    kubectl -n translations rollout status deployment/translations
    ```
 
-   Das Deployment erzeugt den Namespace zuerst; falls der Pod bis zum
-   Anwenden der ConfigMap wegen des fehlenden Volumes wartet, startet er danach
-   automatisch weiter.
+   Das erzeugte Manifest enthält Namespace, Deployment, Service und die
+   initiale ConfigMap mit Übersetzungsprompts. Ein separates Anwenden der
+   ConfigMap ist beim ersten Deployment nicht mehr nötig.
 4. Öffne `http://<k3s-node-ip>:30861`.
 
 Der erste Start lädt die Modellgewichte nach `/mnt/data/translation` und kann
@@ -47,6 +46,15 @@ einige Minuten dauern. Der Startup-Probe wartet bis zu 30 Minuten auf das
 geladene Modell. Weitere Starts verwenden den persistenten Cache.
 
 ## Systemprompts
+
+Falls ein bereits gestarteter Pod wegen `configmap "translations-prompts" not
+found` wartet, lege die initiale ConfigMap ohne erneuten Image-Build an:
+
+```bash
+kubectl apply -f k8s/prompts-configmap.yaml
+```
+
+Der Pod setzt den Start anschließend automatisch fort.
 
 Die verfügbaren Prompts werden zentral in `k8s/prompts-configmap.yaml`
 verwaltet. Bearbeite den JSON-Array-Eintrag, wobei jeder Prompt eine eindeutige
