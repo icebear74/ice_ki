@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import time
@@ -9,7 +10,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -84,8 +85,7 @@ async def config() -> dict[str, object]:
     }
 
 
-@app.post("/api/translate")
-async def translate(payload: TranslateRequest) -> dict[str, object]:
+def prepare_translation(payload: TranslateRequest) -> tuple[str, list[tuple[str, str]]]:
     if not payload.text.strip():
         raise HTTPException(status_code=422, detail="Text must not be blank.")
     if payload.source_language not in (*SUPPORTED_LANGUAGES, "auto"):
@@ -114,7 +114,12 @@ async def translate(payload: TranslateRequest) -> dict[str, object]:
         payload.target_language,
         style_prompt,
     )
-    chunks = chunk_text(payload.text.strip())
+    return system_message, chunk_text(payload.text.strip())
+
+
+@app.post("/api/translate")
+async def translate(payload: TranslateRequest) -> dict[str, object]:
+    system_message, chunks = prepare_translation(payload)
     started = time.monotonic()
     try:
         translated_chunks = [
@@ -133,3 +138,39 @@ async def translate(payload: TranslateRequest) -> dict[str, object]:
         "chunks": len(chunks),
         "elapsed_seconds": round(time.monotonic() - started, 2),
     }
+
+
+@app.post("/api/translate/stream")
+async def translate_stream(payload: TranslateRequest) -> StreamingResponse:
+    system_message, chunks = prepare_translation(payload)
+
+    async def events():
+        started = time.monotonic()
+        yield json.dumps({"type": "start", "total": len(chunks)}) + "\n"
+        for index, (chunk, separator) in enumerate(chunks, 1):
+            try:
+                translated = await run_in_threadpool(runtime.translate, chunk, system_message)
+            except Exception:
+                logger.exception("Translation failed.")
+                yield json.dumps({
+                    "type": "error",
+                    "detail": f"Übersetzung von Abschnitt {index} fehlgeschlagen. Siehe Server-Log.",
+                }, ensure_ascii=False) + "\n"
+                return
+            yield json.dumps({
+                "type": "chunk",
+                "completed": index,
+                "total": len(chunks),
+                "translation": translated + separator,
+            }, ensure_ascii=False) + "\n"
+        yield json.dumps({
+            "type": "done",
+            "total": len(chunks),
+            "elapsed_seconds": round(time.monotonic() - started, 2),
+        }) + "\n"
+
+    return StreamingResponse(
+        events(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )

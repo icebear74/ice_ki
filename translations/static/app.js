@@ -11,6 +11,10 @@ const statusText = document.querySelector("#modelStatusText");
 const message = document.querySelector("#message");
 const characterCount = document.querySelector("#characterCount");
 const refreshPromptsButton = document.querySelector("#refreshPrompts");
+const progressWrap = document.querySelector("#progressWrap");
+const progressLabel = document.querySelector("#progressLabel");
+const progressPercent = document.querySelector("#progressPercent");
+const translationProgress = document.querySelector("#translationProgress");
 
 let modelReady = false;
 let translating = false;
@@ -94,11 +98,15 @@ translateButton.addEventListener("click", async () => {
   if (!sourceText.value.trim()) return;
   translating = true;
   translatedText.value = "";
+  progressWrap.hidden = false;
+  translationProgress.value = 0;
+  progressLabel.textContent = "Übersetzung wird vorbereitet …";
+  progressPercent.textContent = "0 %";
   translateButtonText.textContent = "Übersetze …";
   setMessage("Text wird abschnittsweise verarbeitet. Das kann bei langen Texten etwas dauern.");
   updateControls();
   try {
-    const result = await requestJson("/api/translate", {
+    const response = await fetch("/api/translate/stream", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -108,8 +116,44 @@ translateButton.addEventListener("click", async () => {
         system_prompt_id: systemPrompt.value,
       }),
     });
-    translatedText.value = result.translation;
-    setMessage(`Fertig · ${result.chunks} Abschnitt${result.chunks === 1 ? "" : "e"} · ${result.elapsed_seconds} s`);
+    if (!response.ok) {
+      const payload = await response.json();
+      throw new Error(typeof payload.detail === "string" ? payload.detail : JSON.stringify(payload.detail));
+    }
+    if (!response.body) throw new Error("Der Browser unterstützt keine Streaming-Antworten.");
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let finished = false;
+    while (true) {
+      const { value, done } = await reader.read();
+      buffer += decoder.decode(value, { stream: !done });
+      const lines = buffer.split("\n");
+      buffer = lines.pop();
+      for (const line of lines) {
+        if (!line) continue;
+        const event = JSON.parse(line);
+        if (event.type === "start") {
+          progressLabel.textContent = `Abschnitt 1 von ${event.total} wird bearbeitet …`;
+        } else if (event.type === "chunk") {
+          translatedText.value += event.translation;
+          updateControls();
+          const percent = Math.round(event.completed / event.total * 100);
+          translationProgress.value = percent;
+          progressPercent.textContent = `${percent} %`;
+          progressLabel.textContent = event.completed === event.total
+            ? `${event.completed} von ${event.total} Abschnitten fertig`
+            : `${event.completed} von ${event.total} Abschnitten fertig · Abschnitt ${event.completed + 1} wird bearbeitet …`;
+        } else if (event.type === "error") {
+          throw new Error(`${event.detail} Bereits übersetzte Abschnitte bleiben sichtbar.`);
+        } else if (event.type === "done") {
+          finished = true;
+          setMessage(`Fertig · ${event.total} Abschnitt${event.total === 1 ? "" : "e"} · ${event.elapsed_seconds} s`);
+        }
+      }
+      if (done) break;
+    }
+    if (!finished || buffer.trim()) throw new Error("Die Verbindung wurde vor Abschluss der Übersetzung unterbrochen. Bereits übersetzte Abschnitte bleiben sichtbar.");
   } catch (error) {
     setMessage(error.message, true);
   } finally {

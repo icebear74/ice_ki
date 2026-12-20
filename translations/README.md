@@ -115,7 +115,10 @@ steht unter `http://127.0.0.1:8080`.
   werden; das Ziel ist Deutsch oder Englisch.
 - Lange Texte bis 100.000 Zeichen werden in Abschnitte geteilt und nacheinander
   übersetzt, damit der Kontextspeicher der P100 nicht durch ein einzelnes sehr
-  langes Dokument belegt wird.
+  langes Dokument belegt wird. Die Oberfläche zeigt den Fortschritt nach jedem
+  fertig übersetzten Abschnitt und gibt Teilergebnisse sofort aus. Der Balken
+  zählt Abschnitte, nicht Tokens oder die verbleibende Zeit. Ein Reverse Proxy
+  muss Streaming-Antworten ohne Pufferung weiterleiten.
 - Die Systemprompts definieren Stiloptionen wie originalgetreu, technisch oder
   möglichst nah am Wortlaut. Fachbegriffe und Ton lassen sich damit gezielt
   erhalten.

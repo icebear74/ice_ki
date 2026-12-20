@@ -64,6 +64,11 @@ textarea::placeholder { color: #777e89; }
 .text-button { padding: .35rem .65rem; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; font-size: .78rem; }
 .text-button:disabled { opacity: .45; cursor: not-allowed; }
 
+.progress-wrap { padding: .8rem 1rem; border-top: 1px solid var(--border); }
+.progress-wrap[hidden] { display: none; }
+.progress-heading { display: flex; justify-content: space-between; gap: 1rem; color: var(--muted); font-size: .85rem; }
+progress { display: block; width: 100%; height: .55rem; margin-top: .55rem; accent-color: var(--accent-strong); }
+
 .actions { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 1rem; border-top: 1px solid var(--border); }
 .message { min-height: 1.3rem; margin: 0; color: var(--muted); font-size: .85rem; }
 .message.error { color: var(--error); }

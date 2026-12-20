@@ -54,6 +54,35 @@ class TranslationApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("automatically identify it", system_message)
         self.assertIn("Keep technical terms.", system_message)
 
+    async def test_stream_reports_each_chunk_and_preserves_separators(self) -> None:
+        request = app.TranslateRequest(text="Hello", target_language="en", system_prompt_id="custom")
+        chunks = [("one", "\n\n"), ("two", "")]
+        with (
+            patch.object(app, "prepare_translation", return_value=("style", chunks)),
+            patch.object(app.runtime, "translate", side_effect=["eins", "zwei"]),
+        ):
+            response = await app.translate_stream(request)
+            events = [json.loads(part) async for part in response.body_iterator]
+
+        self.assertEqual([event["type"] for event in events], ["start", "chunk", "chunk", "done"])
+        self.assertEqual(events[0]["total"], 2)
+        self.assertEqual([event["completed"] for event in events[1:3]], [1, 2])
+        self.assertEqual("".join(event["translation"] for event in events[1:3]), "eins\n\nzwei")
+        self.assertEqual(response.headers["x-accel-buffering"], "no")
+
+    async def test_stream_reports_failure_without_claiming_success(self) -> None:
+        request = app.TranslateRequest(text="Hello", target_language="en", system_prompt_id="custom")
+        with (
+            patch.object(app, "prepare_translation", return_value=("style", [("one", " "), ("two", "")])),
+            patch.object(app.runtime, "translate", side_effect=["eins", RuntimeError("model error")]),
+            self.assertLogs("app", level="ERROR"),
+        ):
+            response = await app.translate_stream(request)
+            events = [json.loads(part) async for part in response.body_iterator]
+
+        self.assertEqual([event["type"] for event in events], ["start", "chunk", "error"])
+        self.assertIn("Abschnitt 2", events[-1]["detail"])
+
 
 if __name__ == "__main__":
     unittest.main()
