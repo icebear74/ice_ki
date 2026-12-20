@@ -34,10 +34,21 @@ let currentChunk = 0;
 let sourceLength = 0;
 let sourceCharacters = [];
 let currentOutputChars = 0;
+let completedOutputChars = 0;
+let completedSourceChars = 0;
 let previewActive = false;
+let followFrame = null;
 
 function sourceScroller() {
   return previewActive ? sourcePreview : sourceText;
+}
+
+function estimatedCurrentSourceLength() {
+  const activeLength = chunkLengths[currentChunk] || 0;
+  const ratio = completedSourceChars > 0 && completedOutputChars > 0
+    ? completedOutputChars / completedSourceChars
+    : 1;
+  return Math.min(activeLength * 0.95, currentOutputChars / ratio);
 }
 
 function renderSource(completed, active) {
@@ -45,7 +56,7 @@ function renderSource(completed, active) {
   const completedLength = chunkLengths.slice(0, completed).reduce((a, b) => a + b, 0);
   const activeLength = active ? (chunkLengths[completed] || 0) : 0;
   const estimatedLength = activeLength
-    ? Math.min(activeLength - 1, Math.floor(Math.min(0.95, currentOutputChars / activeLength) * activeLength))
+    ? Math.min(activeLength - 1, Math.floor(estimatedCurrentSourceLength()))
     : 0;
   const done = document.createElement("span");
   done.className = "completed";
@@ -69,7 +80,7 @@ function updateProgress(active) {
   const completed = chunkLengths.slice(0, currentChunk).reduce((a, b) => a + b, 0);
   const activeLength = chunkLengths[currentChunk] || 0;
   const estimate = active && activeLength
-    ? Math.min(0.95, currentOutputChars / activeLength) * activeLength : 0;
+    ? estimatedCurrentSourceLength() : 0;
   const percent = sourceLength ? Math.min(100, (completed + estimate) / sourceLength * 100) : 0;
   translationProgress.value = percent;
   progressPercent.textContent = `${estimate ? "ca. " : ""}${percent.toFixed(1).replace(".", ",")} %`;
@@ -106,18 +117,52 @@ sourcePreview.addEventListener("scroll", () => syncScroll(sourcePreview, transla
 translatedText.addEventListener("scroll", () => syncScroll(translatedText, sourceScroller()));
 
 function updateTranslation(text) {
+  const shouldFollow = translating && followTranslation.checked && text;
   const top = translatedText.scrollTop;
   const left = translatedText.scrollLeft;
-  const selectionStart = translatedText.selectionStart;
-  const selectionEnd = translatedText.selectionEnd;
-  translatedText.value = text;
-  translatedText.setSelectionRange(selectionStart, selectionEnd);
+  const previous = translatedText.value;
+  if (text.startsWith(previous)) {
+    translatedText.setRangeText(text.slice(previous.length), previous.length, previous.length, "preserve");
+  } else {
+    let unchanged = 0;
+    while (unchanged < previous.length && unchanged < text.length && previous[unchanged] === text[unchanged]) {
+      unchanged++;
+    }
+    translatedText.setRangeText(text.slice(unchanged), unchanged, previous.length, "preserve");
+  }
   translatedText.scrollLeft = left;
-  if (translating && followTranslation.checked && text) {
-    followLatest();
+  if (shouldFollow) {
+    scheduleFollow();
   } else {
     translatedText.scrollTop = top;
   }
+}
+
+function stopFollowing() {
+  if (translating && followTranslation.checked) {
+    followTranslation.checked = false;
+  }
+}
+
+for (const element of [sourcePreview, translatedText]) {
+  element.addEventListener("wheel", stopFollowing, { passive: true });
+  element.addEventListener("touchstart", stopFollowing, { passive: true });
+  element.addEventListener("pointerdown", stopFollowing);
+  element.addEventListener("keydown", (event) => {
+    if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) {
+      stopFollowing();
+    }
+  });
+}
+
+function scheduleFollow() {
+  if (followFrame !== null) return;
+  followFrame = requestAnimationFrame(() => {
+    followFrame = null;
+    if (translating && followTranslation.checked && translatedText.value) {
+      followLatest();
+    }
+  });
 }
 
 function followLatest() {
@@ -139,7 +184,7 @@ function followLatest() {
 
 followTranslation.addEventListener("change", () => {
   if (translating && followTranslation.checked && translatedText.value) {
-    followLatest();
+    scheduleFollow();
   }
 });
 
@@ -258,6 +303,8 @@ translateButton.addEventListener("click", async () => {
   sourceCharacters = Array.from(sourceText.value.trim());
   sourceLength = sourceCharacters.length;
   currentOutputChars = 0;
+  completedOutputChars = 0;
+  completedSourceChars = 0;
   previewActive = true;
   sourceText.hidden = true;
   sourcePreview.hidden = false;
@@ -314,11 +361,13 @@ translateButton.addEventListener("click", async () => {
           currentOutputChars += Array.from(event.text).length;
           renderSource(currentChunk, true);
           const completedLength = chunkLengths.slice(0, currentChunk).reduce((a, b) => a + b, 0);
-          coveredFraction = Math.min(1, (completedLength + Math.min(currentOutputChars, (chunkLengths[currentChunk] || 0) * 0.95)) / sourceLength);
+          coveredFraction = Math.min(1, (completedLength + estimatedCurrentSourceLength()) / sourceLength);
           updateProgress(true);
           updateTranslation(translatedText.value + event.text);
           updateControls();
         } else if (event.type === "chunk") {
+          completedSourceChars += chunkLengths[currentChunk] || 0;
+          completedOutputChars += Array.from(event.translation).length;
           currentChunk = event.completed;
           currentOutputChars = 0;
           renderSource(currentChunk, currentChunk < chunkLengths.length);
@@ -361,6 +410,9 @@ translateButton.addEventListener("click", async () => {
     updateProgress(false);
     setMessage(error.message, true);
   } finally {
+    if (followTranslation.checked && translatedText.value) {
+      followLatest();
+    }
     translating = false;
     editSource.disabled = false;
     activeJobId = null;
