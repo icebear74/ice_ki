@@ -7,7 +7,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("uvicorn.error")
 
 SUPPORTED_LANGUAGES = {
     "de": "German",
@@ -113,13 +113,20 @@ class TranslationRuntime:
         self._tokenizer: Any = None
         self._status_lock = threading.Lock()
         self._state = "loading"
+        self._phase = "starting"
         self._error: str | None = None
+
+    def _set_phase(self, phase: str, message: str) -> None:
+        with self._status_lock:
+            self._phase = phase
+        logger.info("%s", message)
 
     @property
     def status(self) -> dict[str, str | bool | None]:
         with self._status_lock:
             return {
                 "state": self._state,
+                "phase": self._phase,
                 "loaded": self._state == "ready",
                 "error": self._error,
                 "model": self.model_id,
@@ -127,15 +134,23 @@ class TranslationRuntime:
 
     def load(self) -> None:
         try:
+            self._set_phase("imports", "Importing PyTorch and Transformers.")
             import torch
             from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
-            logger.info("Loading translation model %s", self.model_id)
+            self._set_phase(
+                "tokenizer",
+                f"Loading tokenizer for {self.model_id}; files may need to be downloaded.",
+            )
             self._tokenizer = AutoTokenizer.from_pretrained(
                 self.model_id,
                 trust_remote_code=True,
             )
             if torch.cuda.is_available():
+                self._set_phase(
+                    "model",
+                    f"Loading {self.model_id} on CUDA in 4-bit; model files may need to be downloaded.",
+                )
                 quantization_config = BitsAndBytesConfig(
                     load_in_4bit=True,
                     bnb_4bit_quant_type="nf4",
@@ -151,6 +166,10 @@ class TranslationRuntime:
                 )
             else:
                 logger.warning("CUDA is unavailable; loading the model on CPU in float32.")
+                self._set_phase(
+                    "model",
+                    f"Loading {self.model_id} on CPU in float32; model files may need to be downloaded.",
+                )
                 self._model = AutoModelForCausalLM.from_pretrained(
                     self.model_id,
                     dtype=torch.float32,
@@ -160,6 +179,7 @@ class TranslationRuntime:
             self._model.eval()
             with self._status_lock:
                 self._state = "ready"
+                self._phase = "ready"
                 self._error = None
             logger.info("Translation model is ready.")
         except Exception as exc:

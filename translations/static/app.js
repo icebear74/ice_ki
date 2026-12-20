@@ -49,7 +49,12 @@ async function refreshStatus() {
       ? `Bereit · ${current.model}`
       : current.state === "error"
         ? "Modell konnte nicht geladen werden"
-        : "Modell lädt …";
+        : ({
+            starting: "Modellstart …",
+            imports: "Bibliotheken werden geladen …",
+            tokenizer: "Tokenizer wird geladen …",
+            model: "Modell wird heruntergeladen / geladen …",
+          }[current.phase] || "Modell lädt …");
     if (current.error) message.textContent = current.error;
   } catch (error) {
     status.className = "status error";

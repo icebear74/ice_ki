@@ -45,6 +45,30 @@ Der erste Start lädt die Modellgewichte nach `/mnt/data/translation` und kann
 einige Minuten dauern. Der Startup-Probe wartet bis zu 30 Minuten auf das
 geladene Modell. Weitere Starts verwenden den persistenten Cache.
 
+### Modellstart prüfen
+
+`503` bei `/health/ready` bedeutet, dass das Modell noch nicht bereit ist.
+Beim ersten Start kann der Download der Modellgewichte länger dauern. Die
+Container-Logs zeigen die einzelnen Ladephasen und mögliche Fehler:
+
+```bash
+kubectl -n translations logs -f deployment/translations -c translations
+```
+
+Auch während der Pod noch nicht bereit ist, lässt sich der Status über einen
+Port-Forward zum **Pod** abrufen (in einem zweiten Terminal):
+
+```bash
+kubectl -n translations port-forward pod/<pod-name> 18080:8080
+curl http://127.0.0.1:18080/api/status
+```
+
+`state` ist `loading`, `ready` oder `error`; `phase` zeigt, ob Bibliotheken,
+Tokenizer oder Modell geladen werden. Bei `error` enthält `error` die
+Fehlermeldung. Die Dateigröße unter `/mnt/data/translation/huggingface`
+kann während des Downloads wachsen. Nach 30 Minuten ohne erfolgreichen Start
+startet Kubernetes den Container wegen der Startup-Probe neu.
+
 ## Systemprompts
 
 Falls ein bereits gestarteter Pod wegen `configmap "translations-prompts" not
