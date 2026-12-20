@@ -58,6 +58,9 @@ select:focus, textarea:focus { outline: 2px solid color-mix(in srgb, var(--accen
 .editor-card + .editor-card { border-left: 1px solid var(--border); }
 .editor-heading { display: flex; align-items: center; justify-content: space-between; gap: .8rem; min-height: 30px; margin-bottom: .7rem; }
 .editor-heading label { font-size: .9rem; font-weight: 700; }
+.editor-tools { display: flex; align-items: center; gap: .75rem; }
+.editor-heading .follow-option { display: inline-flex; align-items: center; gap: .35rem; color: var(--muted); font-size: .78rem; font-weight: 500; white-space: nowrap; cursor: pointer; }
+.follow-option input { margin: 0; accent-color: var(--accent-strong); }
 .counter { color: var(--muted); font-size: .75rem; font-variant-numeric: tabular-nums; }
 textarea { width: 100%; flex: 1; min-height: 390px; resize: vertical; padding: .85rem; border: 1px solid transparent; border-radius: 8px; background: #191b1f; color: var(--text); line-height: 1.65; }
 textarea::placeholder { color: #777e89; }

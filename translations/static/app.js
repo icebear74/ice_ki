@@ -17,6 +17,7 @@ const progressPercent = document.querySelector("#progressPercent");
 const translationProgress = document.querySelector("#translationProgress");
 const chunkChars = document.querySelector("#chunkChars");
 const cancelButton = document.querySelector("#cancelButton");
+const followTranslation = document.querySelector("#followTranslation");
 
 let modelReady = false;
 let translating = false;
@@ -45,6 +46,34 @@ function syncScroll(from, to) {
 
 sourceText.addEventListener("scroll", () => syncScroll(sourceText, translatedText));
 translatedText.addEventListener("scroll", () => syncScroll(translatedText, sourceText));
+
+function updateTranslation(text) {
+  const top = translatedText.scrollTop;
+  const left = translatedText.scrollLeft;
+  const selectionStart = translatedText.selectionStart;
+  const selectionEnd = translatedText.selectionEnd;
+  translatedText.value = text;
+  translatedText.setSelectionRange(selectionStart, selectionEnd);
+  translatedText.scrollLeft = left;
+  if (translating && followTranslation.checked && text) {
+    followLatest();
+  } else {
+    translatedText.scrollTop = top;
+  }
+}
+
+function followLatest() {
+  syncingScroll = true;
+  translatedText.scrollTop = translatedText.scrollHeight;
+  sourceText.scrollTop = coveredFraction * Math.max(0, sourceText.scrollHeight - sourceText.clientHeight);
+  requestAnimationFrame(() => { syncingScroll = false; });
+}
+
+followTranslation.addEventListener("change", () => {
+  if (translating && followTranslation.checked && translatedText.value) {
+    followLatest();
+  }
+});
 
 async function requestCancellation() {
   if (!activeJobId) return;
@@ -153,7 +182,7 @@ translateButton.addEventListener("click", async () => {
   cancelRequested = false;
   cancelButton.hidden = false;
   cancelButton.disabled = false;
-  translatedText.value = "";
+  updateTranslation("");
   currentPartialStart = 0;
   coveredFraction = 1;
   chunkLengths = [];
@@ -204,13 +233,13 @@ translateButton.addEventListener("click", async () => {
           progressLabel.textContent = `Abschnitt 1 von ${event.total} wird bearbeitet …`;
         } else if (event.type === "partial") {
           coveredFraction = Math.min(1, chunkLengths.slice(0, currentChunk + 1).reduce((a, b) => a + b, 0) / sourceLength);
-          translatedText.value += event.text;
+          updateTranslation(translatedText.value + event.text);
           updateControls();
         } else if (event.type === "chunk") {
-          translatedText.value = translatedText.value.slice(0, currentPartialStart) + event.translation;
-          currentPartialStart = translatedText.value.length;
           currentChunk = event.completed;
           coveredFraction = Math.min(1, chunkLengths.slice(0, currentChunk).reduce((a, b) => a + b, 0) / sourceLength);
+          updateTranslation(translatedText.value.slice(0, currentPartialStart) + event.translation);
+          currentPartialStart = translatedText.value.length;
           outputTokens += event.output_tokens;
           generationSeconds += event.elapsed_seconds;
           const speed = generationSeconds > 0 ? (outputTokens / generationSeconds).toFixed(1) : "–";
@@ -225,11 +254,11 @@ translateButton.addEventListener("click", async () => {
         } else if (event.type === "error") {
           throw new Error(`${event.detail} Bereits übersetzte Abschnitte bleiben sichtbar.`);
         } else if (event.type === "truncated") {
-          translatedText.value = translatedText.value.slice(0, currentPartialStart) + event.translation;
+          updateTranslation(translatedText.value.slice(0, currentPartialStart) + event.translation);
           updateControls();
           throw new Error(event.detail);
         } else if (event.type === "cancelled") {
-          translatedText.value = translatedText.value.slice(0, currentPartialStart);
+          updateTranslation(translatedText.value.slice(0, currentPartialStart));
           finished = true;
           progressLabel.textContent = "Übersetzung abgebrochen";
           setMessage("Abgebrochen. Bereits fertige Abschnitte bleiben erhalten.");

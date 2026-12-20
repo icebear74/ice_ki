@@ -64,7 +64,13 @@
         <section class="editor-card result-card">
           <div class="editor-heading">
             <label for="translatedText">Übersetzung</label>
-            <button id="copyTranslation" class="text-button" type="button" disabled>Kopieren</button>
+            <div class="editor-tools">
+              <label class="follow-option" for="followTranslation">
+                <input id="followTranslation" type="checkbox">
+                Live folgen
+              </label>
+              <button id="copyTranslation" class="text-button" type="button" disabled>Kopieren</button>
+            </div>
           </div>
           <textarea id="translatedText" readonly placeholder="Die Übersetzung erscheint hier …"></textarea>
         </section>

@@ -134,6 +134,10 @@ steht unter `http://127.0.0.1:8080`.
   Textfelder scrollen relativ zum bereits übersetzten Quelltext, sobald beide
   scrollbaren Inhalt haben. Während eines Abschnitts wird dessen Länge
   geschätzt; das ist keine exakte Satz- oder Absatzzuordnung.
+  Mit **Live folgen** scrollt die Ausgabe während der Generierung automatisch
+  zum neuesten Text und das Original zur geschätzten zugehörigen Position.
+  Ist die Option aus, bleibt die Leseposition erhalten; manuelles Scrollen
+  synchronisiert die Ansichten weiterhin.
 - Die Abschnittslänge ist zwischen 4.000, 8.000 und 12.000 Zeichen wählbar.
   Größere Abschnitte benötigen mehr VRAM und sind nicht immer schneller. Wird
   das Ausgabelimit von 4.096 Tokens ohne End-Token erreicht, warnt die App
