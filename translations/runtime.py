@@ -7,7 +7,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -210,6 +210,7 @@ class TranslationRuntime:
         text: str,
         system_message: str,
         cancel_event: threading.Event | None = None,
+        on_text: Callable[[str], None] | None = None,
     ) -> TranslationResult:
         if self._model is None or self._tokenizer is None:
             raise RuntimeError("Translation model is not loaded.")
@@ -220,6 +221,17 @@ class TranslationRuntime:
         class CancelCriteria(StoppingCriteria):
             def __call__(self, input_ids: Any, scores: Any, **kwargs: Any) -> bool:
                 return cancel_event is not None and cancel_event.is_set()
+
+        streamer = None
+        if on_text is not None:
+            from transformers import TextStreamer
+
+            class LiveStreamer(TextStreamer):
+                def on_finalized_text(self, text: str, stream_end: bool = False) -> None:
+                    if text:
+                        on_text(text)
+
+            streamer = LiveStreamer(self._tokenizer, skip_prompt=True, skip_special_tokens=True)
 
         messages = [
             {"role": "system", "content": system_message},
@@ -247,6 +259,7 @@ class TranslationRuntime:
                     top_k=20,
                     repetition_penalty=1.05,
                     stopping_criteria=StoppingCriteriaList([CancelCriteria()]),
+                    streamer=streamer,
                 )
             if cancel_event is not None and cancel_event.is_set():
                 raise TranslationCancelled()

@@ -162,14 +162,33 @@ async def translate_stream(payload: TranslateRequest) -> StreamingResponse:
         active_translations[job_id] = cancel_event
         started = time.monotonic()
         try:
-            yield json.dumps({"type": "start", "total": len(chunks), "job_id": job_id}) + "\n"
+            yield json.dumps({
+                "type": "start",
+                "total": len(chunks),
+                "job_id": job_id,
+                "chunk_lengths": [len(chunk) + len(separator) for chunk, separator in chunks],
+            }) + "\n"
             for index, (chunk, separator) in enumerate(chunks, 1):
                 try:
+                    loop = asyncio.get_running_loop()
+                    updates: asyncio.Queue[str] = asyncio.Queue()
+
+                    def on_text(text: str) -> None:
+                        loop.call_soon_threadsafe(updates.put_nowait, text)
+
                     task = asyncio.create_task(
-                        run_in_threadpool(runtime.translate, chunk, system_message, cancel_event)
+                        run_in_threadpool(runtime.translate, chunk, system_message, cancel_event, on_text)
                     )
                     try:
+                        while not task.done():
+                            try:
+                                text = await asyncio.wait_for(updates.get(), timeout=0.1)
+                                yield json.dumps({"type": "partial", "text": text}, ensure_ascii=False) + "\n"
+                            except asyncio.TimeoutError:
+                                continue
                         translated = await asyncio.shield(task)
+                        while not updates.empty():
+                            yield json.dumps({"type": "partial", "text": updates.get_nowait()}, ensure_ascii=False) + "\n"
                     except asyncio.CancelledError:
                         cancel_event.set()
                         try:

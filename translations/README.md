@@ -129,6 +129,11 @@ steht unter `http://127.0.0.1:8080`.
   fertig übersetzten Abschnitt und gibt Teilergebnisse sofort aus. Der Balken
   zählt Abschnitte, nicht Tokens oder die verbleibende Zeit. Ein Reverse Proxy
   muss Streaming-Antworten ohne Pufferung weiterleiten.
+- Während der Generierung erscheinen Textstücke des aktuellen Abschnitts
+  fortlaufend; das endgültige Ergebnis ersetzt diese Vorschau. Die beiden
+  Textfelder scrollen relativ zum bereits übersetzten Quelltext, sobald beide
+  scrollbaren Inhalt haben. Während eines Abschnitts wird dessen Länge
+  geschätzt; das ist keine exakte Satz- oder Absatzzuordnung.
 - Die Abschnittslänge ist zwischen 4.000, 8.000 und 12.000 Zeichen wählbar.
   Größere Abschnitte benötigen mehr VRAM und sind nicht immer schneller. Wird
   das Ausgabelimit von 4.096 Tokens ohne End-Token erreicht, warnt die App

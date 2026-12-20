@@ -152,6 +152,26 @@ class GenerationTests(unittest.TestCase):
         with self.assertRaises(TranslationCancelled):
             self.runtime.translate("text", "style", cancelled)
 
+    def test_streamer_emits_generated_text(self) -> None:
+        transformers = sys.modules["transformers"]
+
+        class FakeTextStreamer:
+            def __init__(self, tokenizer, **kwargs):
+                self.options = kwargs
+
+        transformers.TextStreamer = FakeTextStreamer
+        emitted = []
+        def generate(*args, **kwargs):
+            streamer = kwargs["streamer"]
+            self.assertTrue(streamer.options["skip_prompt"])
+            streamer.on_finalized_text("Hallo ")
+            streamer.on_finalized_text("Welt")
+            return [[0, 0, 1]]
+        self.runtime._model.generate.side_effect = generate
+        result = self.runtime.translate("text", "style", on_text=emitted.append)
+        self.assertEqual(emitted, ["Hallo ", "Welt"])
+        self.assertEqual(result.text, "translated")
+
 
 if __name__ == "__main__":
     unittest.main()

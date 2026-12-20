@@ -90,7 +90,7 @@ class TranslationApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_stream_cancellation_stops_job_and_cleans_up(self) -> None:
         request = app.TranslateRequest(text="Hello", target_language="en", system_prompt_id="custom")
-        def cancelled_translation(chunk, message, cancel_event):
+        def cancelled_translation(chunk, message, cancel_event, on_text):
             self.assertTrue(cancel_event.is_set())
             raise TranslationCancelled()
 
@@ -109,7 +109,7 @@ class TranslationApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_disconnect_signals_running_generation(self) -> None:
         request = app.TranslateRequest(text="Hello", target_language="en", system_prompt_id="custom")
         started = threading.Event()
-        def wait_for_cancel(chunk, message, cancel_event):
+        def wait_for_cancel(chunk, message, cancel_event, on_text):
             started.set()
             if not cancel_event.wait(timeout=3):
                 raise RuntimeError("cancel event not set")
@@ -140,6 +140,22 @@ class TranslationApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([event["type"] for event in events], ["start", "truncated"])
         self.assertEqual(events[-1]["translation"], "Teiltext")
         self.assertIn("unvollständig", events[-1]["detail"])
+
+    async def test_partial_text_arrives_before_chunk_completion(self) -> None:
+        request = app.TranslateRequest(text="Hello", target_language="en", system_prompt_id="custom")
+        def generate(chunk, message, cancel_event, on_text):
+            on_text("Hallo ")
+            on_text("Welt")
+            return TranslationResult("Hallo Welt", 2, 2, 1)
+
+        with (
+            patch.object(app, "prepare_translation", return_value=("style", [("one", "")])),
+            patch.object(app.runtime, "translate", side_effect=generate),
+        ):
+            response = await app.translate_stream(request)
+            events = [json.loads(part) async for part in response.body_iterator]
+        self.assertEqual([event["type"] for event in events], ["start", "partial", "partial", "chunk", "done"])
+        self.assertEqual("".join(event["text"] for event in events[1:3]), "Hallo Welt")
 
     async def test_requested_chunk_size_is_used(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

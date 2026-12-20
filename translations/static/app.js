@@ -22,6 +22,29 @@ let modelReady = false;
 let translating = false;
 let activeJobId = null;
 let cancelRequested = false;
+let currentPartialStart = 0;
+let syncingScroll = false;
+let coveredFraction = 1;
+let chunkLengths = [];
+let currentChunk = 0;
+let sourceLength = 0;
+
+function syncScroll(from, to) {
+  if (syncingScroll) return;
+  const fromRange = from.scrollHeight - from.clientHeight;
+  const toRange = to.scrollHeight - to.clientHeight;
+  if (fromRange <= 0 || toRange <= 0) return;
+  syncingScroll = true;
+  const fraction = from.scrollTop / fromRange;
+  const mapped = from === sourceText
+    ? fraction / coveredFraction
+    : fraction * coveredFraction;
+  to.scrollTop = Math.max(0, Math.min(1, mapped)) * toRange;
+  requestAnimationFrame(() => { syncingScroll = false; });
+}
+
+sourceText.addEventListener("scroll", () => syncScroll(sourceText, translatedText));
+translatedText.addEventListener("scroll", () => syncScroll(translatedText, sourceText));
 
 async function requestCancellation() {
   if (!activeJobId) return;
@@ -131,6 +154,11 @@ translateButton.addEventListener("click", async () => {
   cancelButton.hidden = false;
   cancelButton.disabled = false;
   translatedText.value = "";
+  currentPartialStart = 0;
+  coveredFraction = 1;
+  chunkLengths = [];
+  currentChunk = 0;
+  sourceLength = sourceText.value.trim().length;
   progressWrap.hidden = false;
   translationProgress.value = 0;
   progressLabel.textContent = "Übersetzung wird vorbereitet …";
@@ -171,10 +199,18 @@ translateButton.addEventListener("click", async () => {
         const event = JSON.parse(line);
         if (event.type === "start") {
           activeJobId = event.job_id;
+          chunkLengths = event.chunk_lengths;
           if (cancelRequested) requestCancellation();
           progressLabel.textContent = `Abschnitt 1 von ${event.total} wird bearbeitet …`;
+        } else if (event.type === "partial") {
+          coveredFraction = Math.min(1, chunkLengths.slice(0, currentChunk + 1).reduce((a, b) => a + b, 0) / sourceLength);
+          translatedText.value += event.text;
+          updateControls();
         } else if (event.type === "chunk") {
-          translatedText.value += event.translation;
+          translatedText.value = translatedText.value.slice(0, currentPartialStart) + event.translation;
+          currentPartialStart = translatedText.value.length;
+          currentChunk = event.completed;
+          coveredFraction = Math.min(1, chunkLengths.slice(0, currentChunk).reduce((a, b) => a + b, 0) / sourceLength);
           outputTokens += event.output_tokens;
           generationSeconds += event.elapsed_seconds;
           const speed = generationSeconds > 0 ? (outputTokens / generationSeconds).toFixed(1) : "–";
@@ -189,10 +225,11 @@ translateButton.addEventListener("click", async () => {
         } else if (event.type === "error") {
           throw new Error(`${event.detail} Bereits übersetzte Abschnitte bleiben sichtbar.`);
         } else if (event.type === "truncated") {
-          translatedText.value += event.translation;
+          translatedText.value = translatedText.value.slice(0, currentPartialStart) + event.translation;
           updateControls();
           throw new Error(event.detail);
         } else if (event.type === "cancelled") {
+          translatedText.value = translatedText.value.slice(0, currentPartialStart);
           finished = true;
           progressLabel.textContent = "Übersetzung abgebrochen";
           setMessage("Abgebrochen. Bereits fertige Abschnitte bleiben erhalten.");
