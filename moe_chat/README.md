@@ -1,0 +1,102 @@
+# MoE-Chat für die Tesla P100
+
+Eigenständiger Chat mit der integrierten Weboberfläche von llama.cpp und
+`Qwen3-30B-A3B` in Q4_K_M: 30,5 Milliarden Parameter insgesamt, davon rund
+3,3 Milliarden pro Token aktiv. Das offizielle GGUF ist etwa 18,6 GB groß.
+Das Image baut llama.cpp für CUDA 12.8 und die P100 (`sm_60`); CUDA und GCC
+des Hosts werden zum Bauen nicht verwendet. Der installierte NVIDIA-Treiber
+muss CUDA 12.8 unterstützen.
+
+Die ersten 32 der 48 MoE-Schichten behalten ihre Experten im RAM. Die übrigen
+Schichten werden für die GPU vorgesehen. Das ist eine Startkonfiguration,
+keine garantierte VRAM-Grenze: Kontext, CUDA-Puffer und andere Anwendungen
+benötigen ebenfalls Speicher. Bei Speichermangel mehr Experten auf die CPU
+legen (`--n-cpu-moe` bis höchstens 48), den Kontext reduzieren oder andere
+GPU-Anwendungen beenden. Im Pod-Log prüfen, wie die Gewichte tatsächlich
+verteilt wurden. Die Geschwindigkeit und Übersetzungsqualität müssen auf dem
+Zielsystem gemessen werden.
+
+## Voraussetzungen
+
+- Ein k3s-Node mit NVIDIA Device Plugin, RuntimeClass `nvidia`, P100 und
+  ausreichend freiem RAM und VRAM. Eine GPU-Ressource wird exklusiv angefordert;
+  das andere GPU-Deployment vorher bei Bedarf selbst anhalten.
+- Docker, `kubectl`, `curl` und `findmnt` auf **diesem Node**; Docker-Daemon läuft.
+- Eine bestehende Registry, die für Docker und k3s erreichbar ist; gegebenenfalls
+  muss die HTTP-Registry in k3s/containerd konfiguriert sein.
+- `/mnt/data` ist als Dateisystem eingehängt und bietet mindestens 30 GB frei.
+  Es wird kein Longhorn und kein PVC benötigt.
+- Internetzugang beim Image-Build und beim ersten Modellstart. Der Build benötigt
+  zusätzlichen lokalen Docker-Speicher, insbesondere für CUDA- und Node-Images.
+
+Das Skript legt ausschließlich `/mnt/data/moe-chat` für UID/GID 10001 an. Falls
+das Verzeichnis bereits existiert, werden seine Berechtigungen **nicht**
+verändert; es muss dem Container gehören und beschreibbar sein. Der Modellcache
+bleibt bei Pod-Neustarts und beim Löschen des Deployments erhalten.
+
+## Bauen und deployen
+
+Auf dem Ziel-Node im Repository:
+
+```bash
+cd moe_chat
+./deploy.sh 192.168.1.20:5000 ice-nas
+```
+
+Das erste Argument ist die Registry-Adresse aus Sicht von k3s, das zweite
+der Wert des Node-Labels `kubernetes.io/hostname`. Es muss dem kurzen Hostnamen
+des Rechners entsprechen, auf dem das Skript läuft. Standardmäßig pusht Docker
+an `127.0.0.1:5000`; falls erforderlich:
+
+```bash
+PUSH_REGISTRY=192.168.1.20:5000 IMAGE_TAG=1.0 ./deploy.sh 192.168.1.20:5000 ice-nas
+```
+
+Das Skript prüft Registry, Node und Mount, erstellt bei Bedarf das Cache-Verzeichnis,
+baut und pusht das Image, wendet Namespace, Deployment und Service an und wartet
+auf den Rollout. Ein geändertes Image löst auch bei gleichem Tag einen Rollout
+aus. Der erste Modellstart lädt die GGUF-Datei automatisch herunter;
+die Startup-Probe erlaubt dafür bis zu zwei Stunden. Bei fehlgeschlagenem Rollout
+bleibt das Deployment zur Diagnose bestehen:
+
+```bash
+kubectl -n moe-chat get pods
+kubectl -n moe-chat describe pod -l app=moe-chat
+kubectl -n moe-chat logs -f deployment/moe-chat
+```
+
+Wenn die GPU noch vom Übersetzer reserviert ist, bleibt der Pod gegebenenfalls
+`Pending`. Das Skript stoppt oder verändert keine anderen Deployments.
+
+## Oberfläche und API
+
+Nach erfolgreichem Start: `http://<node-ip>:30862`. Die mitgelieferte
+llama.cpp-Oberfläche bietet Chat und Streaming; außerdem ist die
+OpenAI-kompatible API unter `/v1/chat/completions` verfügbar, Modellname
+`qwen3-30b-a3b`. Modellparameter stehen unter `args` in `k8s/deploy.yaml`;
+danach `deploy.sh` erneut ausführen.
+
+**Sicherheit:** Der NodePort und die API haben keine eingebaute Anmeldung oder
+TLS-Konfiguration. Nur in einem vertrauenswürdigen, entsprechend abgesicherten
+Netz freigeben, nicht direkt im Internet. Der Server verarbeitet nur Anfragen;
+der Modell-Download kontaktiert Hugging Face. Die Übersetzer-Oberfläche wird
+noch nicht angebunden oder ersetzt.
+
+## Anhalten
+
+```bash
+kubectl -n moe-chat scale deployment/moe-chat --replicas=0
+kubectl -n moe-chat scale deployment/moe-chat --replicas=1
+```
+
+Beim erneuten Ausführen des Deploy-Skripts wird `replicas: 1` wieder angewandt.
+Das Modell bleibt auf dem Host erhalten.
+
+## Tests
+
+```bash
+python3 -m unittest discover -s moe_chat/tests
+```
+
+Die Tests simulieren Docker und Kubernetes; sie ersetzen keinen Build- und
+Inference-Test auf dem Ziel-Node.
