@@ -3,6 +3,17 @@ kind: Namespace
 metadata:
   name: moe-chat
 ---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: moe-chat-ui-config
+  namespace: moe-chat
+data:
+  ui-config.json: |
+    {
+      "systemMessage": "Antworte grundsätzlich auf Deutsch, sofern nicht ausdrücklich eine andere Sprache gewünscht wird. Antworte präzise. Prüfe bei komplexen Aufgaben Regeln, Randfälle und mögliche Gegenbeispiele. Nenne vor der Antwort kurz, was du prüfen wirst, und fasse anschließend zusammen, was du geprüft hast. Behaupte nicht, Code ausgeführt oder Fakten extern überprüft zu haben, wenn das nicht geschehen ist. Nenne Unsicherheiten offen."
+    }
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -22,6 +33,7 @@ spec:
         app: moe-chat
       annotations:
         moe-chat/image-id: IMAGE_ID_PLACEHOLDER
+        moe-chat/config-checksum: CONFIG_CHECKSUM_PLACEHOLDER
     spec:
       nodeSelector:
         kubernetes.io/hostname: NODE_PLACEHOLDER
@@ -63,6 +75,8 @@ spec:
             - --jinja
             - --reasoning
             - "on"
+            - --ui-config-file
+            - /config/ui-config.json
           ports:
             - name: http
               containerPort: 8080
@@ -97,11 +111,17 @@ spec:
           volumeMounts:
             - name: model-cache
               mountPath: /data
+            - name: ui-config
+              mountPath: /config
+              readOnly: true
       volumes:
         - name: model-cache
           hostPath:
             path: /mnt/data/moe-chat
             type: Directory
+        - name: ui-config
+          configMap:
+            name: moe-chat-ui-config
 ---
 apiVersion: v1
 kind: Service

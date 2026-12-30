@@ -27,7 +27,7 @@ if [[ ! "$tag" =~ ^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$ ||
   exit 2
 fi
 
-for cmd in docker kubectl curl findmnt hostname stat; do
+for cmd in docker kubectl curl findmnt hostname stat sha256sum; do
   command -v "$cmd" >/dev/null || { echo "Missing command: $cmd" >&2; exit 1; }
 done
 if [[ "$(hostname -s)" != "$node" ]]; then
@@ -57,7 +57,8 @@ if [[ "$(stat -c '%u:%g' "$data_dir")" != "10001:10001" ]]; then
   exit 1
 fi
 if ! grep -Fq "$placeholder" "$template" || ! grep -Fq NODE_PLACEHOLDER "$template" ||
-   ! grep -Fq IMAGE_ID_PLACEHOLDER "$template"; then
+   ! grep -Fq IMAGE_ID_PLACEHOLDER "$template" ||
+   ! grep -Fq CONFIG_CHECKSUM_PLACEHOLDER "$template"; then
   echo "Deployment template is missing a placeholder." >&2
   exit 1
 fi
@@ -73,9 +74,12 @@ if [[ ! "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]]; then
 fi
 manifest=$(mktemp)
 trap 'rm -f -- "$manifest"' EXIT
+config_checksum=$(sha256sum "$template")
+config_checksum=${config_checksum%% *}
 sed -e "s|${placeholder}|${pull_image}|g" \
     -e "s|NODE_PLACEHOLDER|${node}|g" \
-    -e "s|IMAGE_ID_PLACEHOLDER|${image_id}|g" "$template" > "$manifest"
+    -e "s|IMAGE_ID_PLACEHOLDER|${image_id}|g" \
+    -e "s|CONFIG_CHECKSUM_PLACEHOLDER|${config_checksum}|g" "$template" > "$manifest"
 kubectl apply -f "$manifest"
 echo "Deployment applied. The model download can take a long time."
 echo "Logs: kubectl -n moe-chat logs -f deployment/moe-chat"

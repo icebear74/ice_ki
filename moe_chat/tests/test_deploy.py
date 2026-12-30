@@ -1,8 +1,12 @@
+import hashlib
+import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 APP = Path(__file__).resolve().parents[1]
@@ -62,12 +66,45 @@ if [ "$1" = apply ]; then cp "$3" "$APPLIED"; fi
         self.assertIn("path: /mnt/data/moe-chat", manifest)
         self.assertIn('            - --ctx-size\n            - "32768"', manifest)
         self.assertIn('            - --reasoning\n            - "on"', manifest)
+        self.assertIn('            - --ui-config-file\n            - /config/ui-config.json', manifest)
+        self.assertIn("            name: moe-chat-ui-config", manifest)
+        config_document = next(
+            doc for doc in manifest.split("\n---\n")
+            if "\nkind: ConfigMap\n" in doc
+        )
+        ui_config = json.loads(config_document.split("  ui-config.json: |\n", 1)[1])
+        self.assertIn("systemMessage", ui_config)
+        self.assertIn("Deutsch", ui_config["systemMessage"])
+        checksum = hashlib.sha256((APP / "k8s/deploy.yaml").read_bytes()).hexdigest()
+        self.assertIn(f"moe-chat/config-checksum: {checksum}", manifest)
         self.assertIn("moe-chat/image-id: sha256:", manifest)
         self.assertNotIn("NODE_PLACEHOLDER", manifest)
+        self.assertNotIn("CONFIG_CHECKSUM_PLACEHOLDER", manifest)
         calls = self.log.read_text(encoding="utf-8")
         self.assertIn("docker push 127.0.0.1:5000/moe-chat:test", calls)
         self.assertIn("kubectl apply -f ", calls)
         self.assertIn("rollout status deployment/moe-chat --timeout=125m", calls)
+
+    def test_config_change_updates_rollout_checksum(self):
+        project = self.directory / "project"
+        shutil.copytree(APP, project)
+        with patch(f"{__name__}.APP", project):
+            first = self.run_deploy("registry.local:5000", "ice-nas")
+            self.assertEqual(first.returncode, 0, first.stderr)
+            first_manifest = self.manifest.read_text(encoding="utf-8")
+            template = project / "k8s/deploy.yaml"
+            template.write_text(
+                template.read_text(encoding="utf-8").replace("Antworte präzise.", "Antworte klar."),
+                encoding="utf-8",
+            )
+            second = self.run_deploy("registry.local:5000", "ice-nas")
+            self.assertEqual(second.returncode, 0, second.stderr)
+            second_manifest = self.manifest.read_text(encoding="utf-8")
+
+        def checksum(manifest):
+            return next(line for line in manifest.splitlines() if "moe-chat/config-checksum:" in line)
+
+        self.assertNotEqual(checksum(first_manifest), checksum(second_manifest))
 
     def test_missing_mount_stops_before_build(self):
         result = self.run_deploy("registry.local:5000", "ice-nas", TEST_MOUNT="/")

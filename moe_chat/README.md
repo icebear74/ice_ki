@@ -82,6 +82,22 @@ für den jeweiligen Chat; bei einem neuen Chat wird die gespeicherte
 Standardeinstellung der Oberfläche verwendet. Das Glühbirnenmenü daneben
 bietet weiterhin die erweiterten Thinking-Einstellungen.
 
+Die ConfigMap `moe-chat-ui-config` in `k8s/deploy.yaml` enthält unter
+`ui-config.json` die vorbelegte `systemMessage`: Deutsch, sofern nicht anders
+gewünscht, sowie sorgfältige Prüfung und ehrliche Angaben zu Tests. Sie lässt
+sich dort ändern. `deploy.sh` übernimmt Änderungen und startet den Pod neu;
+bei direkter Änderung der ConfigMap ist danach ein
+`kubectl -n moe-chat rollout restart deployment/moe-chat` nötig.
+
+Die Vorgabe wird beim ersten Besuch eines Browsers in dessen Einstellungen
+übernommen und ist dort bearbeitbar. Bereits gespeicherte Einstellungen werden
+nicht überschrieben: In diesem Fall den Text unter **Settings → System message**
+einfügen oder die Einstellungen auf den Serverstandard zurücksetzen (dabei
+werden auch andere Einstellungen zurückgesetzt). Neue Chats übernehmen die
+Vorgabe; bestehende Chats behalten ihre eigene Systemnachricht. Direkte API-
+Clients müssen ihre Systemnachricht selbst senden. Die Vorgabe garantiert
+weder korrekte Antworten noch die tatsächliche Ausführung von Prüfungen.
+
 Das Kontextfenster beträgt 32.768 Tokens für Eingabe, Gesprächsverlauf,
 Thinking und Antwort zusammen. Ein volles Kontextfenster, ein explizites
 Ausgabelimit oder ein Abbruch kann weiterhin unvollständige Antworten erzeugen.
