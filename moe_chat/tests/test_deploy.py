@@ -60,6 +60,7 @@ if [ "$1" = apply ]; then cp "$3" "$APPLIED"; fi
         self.assertIn("image: registry.local:5000/moe-chat:test", manifest)
         self.assertIn("kubernetes.io/hostname: ice-nas", manifest)
         self.assertIn("path: /mnt/data/moe-chat", manifest)
+        self.assertIn('            - --ctx-size\n            - "32768"', manifest)
         self.assertIn("moe-chat/image-id: sha256:", manifest)
         self.assertNotIn("NODE_PLACEHOLDER", manifest)
         calls = self.log.read_text(encoding="utf-8")

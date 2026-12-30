@@ -76,6 +76,15 @@ OpenAI-kompatible API unter `/v1/chat/completions` verfügbar, Modellname
 `qwen3-30b-a3b`. Modellparameter stehen unter `args` in `k8s/deploy.yaml`;
 danach `deploy.sh` erneut ausführen.
 
+Das Kontextfenster beträgt 32.768 Tokens für Eingabe, Gesprächsverlauf,
+Thinking und Antwort zusammen. Ein volles Kontextfenster, ein explizites
+Ausgabelimit oder ein Abbruch kann weiterhin unvollständige Antworten erzeugen.
+Für kein festes Ausgabelimit in der Oberfläche „Max tokens“ auf Default bzw.
+`-1` setzen; gespeicherte Einstellungen werden durch das Deployment nicht
+überschrieben. Der größere Kontext benötigt mehr RAM und VRAM. Bei
+Speichermangel im Pod-Log nachsehen und gegebenenfalls `--ctx-size` verkleinern
+oder mit `--n-cpu-moe` mehr Experten auf der CPU belassen.
+
 **Sicherheit:** Der NodePort und die API haben keine eingebaute Anmeldung oder
 TLS-Konfiguration. Nur in einem vertrauenswürdigen, entsprechend abgesicherten
 Netz freigeben, nicht direkt im Internet. Der Server verarbeitet nur Anfragen;

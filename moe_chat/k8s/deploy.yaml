@@ -45,7 +45,7 @@ spec:
             - --alias
             - qwen3-30b-a3b
             - --ctx-size
-            - "8192"
+            - "32768"
             - --parallel
             - "1"
             - --threads
