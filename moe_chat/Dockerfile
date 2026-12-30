@@ -22,6 +22,7 @@ COPY --from=web /src/ui/apps/chat/dist/ ./ui/apps/chat/dist/
 RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
     -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=60 -DGGML_NATIVE=OFF \
     -DLLAMA_OPENSSL=ON -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
+    -DCMAKE_EXE_LINKER_FLAGS=-Wl,--allow-shlib-undefined \
     && cmake --build build --target llama-server -j4
 
 FROM nvidia/cuda:12.8.1-runtime-ubuntu22.04
