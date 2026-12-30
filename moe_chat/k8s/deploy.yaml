@@ -61,6 +61,8 @@ spec:
             - --fit
             - "off"
             - --jinja
+            - --reasoning
+            - "on"
           ports:
             - name: http
               containerPort: 8080

@@ -10,6 +10,9 @@ FROM node:24-bookworm AS web
 WORKDIR /src
 COPY --from=source /src/ .
 WORKDIR /src/ui/apps/chat
+RUN mv src/lib/components/app/chat/ChatForm/ChatFormActions/ChatFormActionReasoning.svelte \
+       src/lib/components/app/chat/ChatForm/ChatFormActions/ChatFormActionReasoningMenu.svelte
+COPY ChatFormActionReasoning.svelte src/lib/components/app/chat/ChatForm/ChatFormActions/ChatFormActionReasoning.svelte
 RUN npm ci && VITE_PUBLIC_HUGGING_FACE=false npm run build
 
 FROM nvidia/cuda:12.8.1-devel-ubuntu22.04 AS build

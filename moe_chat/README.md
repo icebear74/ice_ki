@@ -76,6 +76,12 @@ OpenAI-kompatible API unter `/v1/chat/completions` verfügbar, Modellname
 `qwen3-30b-a3b`. Modellparameter stehen unter `args` in `k8s/deploy.yaml`;
 danach `deploy.sh` erneut ausführen.
 
+Mit **Thinking: An/Aus** unter dem Eingabefeld lässt sich der Denkmodus für
+die nächste Antwort umschalten. Standardmäßig ist er an. Die Einstellung gilt
+für den jeweiligen Chat; bei einem neuen Chat wird die gespeicherte
+Standardeinstellung der Oberfläche verwendet. Das Glühbirnenmenü daneben
+bietet weiterhin die erweiterten Thinking-Einstellungen.
+
 Das Kontextfenster beträgt 32.768 Tokens für Eingabe, Gesprächsverlauf,
 Thinking und Antwort zusammen. Ein volles Kontextfenster, ein explizites
 Ausgabelimit oder ein Abbruch kann weiterhin unvollständige Antworten erzeugen.
@@ -109,3 +115,10 @@ python3 -m unittest discover -s moe_chat/tests
 
 Die Tests simulieren Docker und Kubernetes; sie ersetzen keinen Build- und
 Inference-Test auf dem Ziel-Node.
+
+Der Browser-Test `tests/thinking-toggle.svelte.test.ts` läuft im llama.cpp-
+Quellbaum der im Dockerfile festgelegten Revision: Dort die UI-Anpassung wie
+im Dockerfile übernehmen, den Test nach `ui/apps/chat/tests/client/` kopieren
+und nach Installation der UI-Abhängigkeiten und von Chromium im Verzeichnis
+`ui/apps/chat` mit `npm run test:client -- --run tests/client/thinking-toggle.svelte.test.ts`
+ausführen.
