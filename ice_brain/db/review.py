@@ -65,6 +65,33 @@ def get_review(user_id: str, job_id: int | None = None) -> tuple | None:
     return (*job, candidates)
 
 
+def discard_review_candidate(user_id: str, job_id: int, candidate_id: int) -> bool:
+    """Dismiss one proposal without changing any stored memory."""
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                "SELECT status, review_version FROM review_jobs WHERE id = %s AND user_id = %s FOR UPDATE",
+                (job_id, user_id),
+            )
+            job = cursor.fetchone()
+            if not job or job[0] != "completed" or job[1] not in {2, 3}:
+                raise ValueError("Diese Vorschau ist nicht mehr bearbeitbar. Bitte erneut analysieren.")
+            cursor.execute(
+                "DELETE c FROM review_candidates c JOIN review_jobs j ON j.id = c.job_id "
+                "WHERE c.job_id = %s AND c.id = %s AND j.user_id = %s",
+                (job_id, candidate_id, user_id),
+            )
+            removed = cursor.rowcount == 1
+            conn.commit()
+            return removed
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            cursor.close()
+
+
 def apply_review(user_id: str, job_id: int, candidate_id: int | None = None) -> int:
     """Apply one explicitly selected, unchanged, user-owned candidate."""
     if candidate_id is None or candidate_id <= 0:

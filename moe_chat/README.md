@@ -159,6 +159,11 @@ einen Vorschlag. Alte Vorschauen sind nicht mehr anwendbar; bitte erneut
 analysieren. Löschvorschläge sind nur Hinweise und können ausschließlich über
 **Erinnerungen / Wiki** manuell umgesetzt werden. Ein fehlender Gesprächsbeleg
 im ausgewählten Zeitraum beweist nicht, dass die Erinnerung falsch ist.
+Im Webfrontend öffnet **Befehle → Vorschläge im Dialog prüfen** die letzte
+Analyse; dort lassen sich Vorschläge einzeln übernehmen oder verwerfen.
+Verwerfen entfernt nur den offenen Vorschlag aus der Vorschau und verändert
+keine gespeicherte Erinnerung. Löschhinweise können von dort zur manuellen
+Suche in **Erinnerungen / Wiki** weiterleiten.
 Hat sich eine betroffene Erinnerung seit der Vorschau geändert,
 wird der Vorschlag nicht übernommen und eine neue Analyse ist nötig. Grundregeln bleiben
 und Zeitzoneneinstellungen geschützt. Bei geänderten oder gelöschten Erinnerungen werden deren Recherche-

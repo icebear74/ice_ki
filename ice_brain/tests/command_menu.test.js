@@ -14,6 +14,18 @@ test('main-model review command is available in the reminders menu', () => {
   assert.match(html, /Erinnerungen mit Hauptmodell neu analysieren/);
 });
 
+test('review suggestions can be loaded and handled in the dialog', () => {
+  for (const id of ['review-dialog', 'review-load-form', 'review-id', 'review-latest', 'review-status', 'review-list']) {
+    assert.match(html, new RegExp(`id="${id}"`));
+  }
+  assert.match(html, /id="review-open">Vorschläge im Dialog prüfen/);
+  assert.match(html, /Nicht übernehmen/);
+  assert.match(html, /textContent = `Beleg:/);
+  assert.match(html, /\/v1\/reviews\/latest/);
+  assert.match(html, /\/candidates\/\$\{candidate\.id\}\/apply/);
+  assert.match(html, /\/candidates\/\$\{candidate\.id\}`,\s*'DELETE'/);
+});
+
 test('settings save a separate system message per user for future requests', () => {
   const start = html.indexOf('  /* ── Local settings ── */');
   const end = html.indexOf('  /* ── Think-block toggle ── */', start);

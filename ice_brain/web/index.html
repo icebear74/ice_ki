@@ -468,6 +468,11 @@
       padding: 3px 8px;
     }
     .bot .bubble th { background: rgba(255,255,255,0.06); }
+    #review-dialog { margin: auto; border: 0; border-radius: var(--radius); background: var(--surface); color: var(--text); width: min(94vw, 850px); max-height: 88vh; padding: 20px; }
+    #review-list { display: grid; gap: 12px; max-height: 58vh; overflow-y: auto; margin: 14px 0; }
+    .review-card { border: 1px solid var(--surface2); border-radius: 8px; padding: 12px; }
+    .review-card p { margin: 8px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .review-card .review-evidence { color: var(--text-muted); font-size: 0.88rem; }
   </style>
   <script src="/vendor/marked.min.js"></script>
   <script src="/vendor/purify.min.js"></script>
@@ -579,6 +584,20 @@
   <button id="knowledge-close">Schließen</button>
 </dialog>
 
+<dialog id="review-dialog" aria-labelledby="review-title">
+  <h2 id="review-title">Analyse prüfen</h2>
+  <p>Jeden Vorschlag einzeln übernehmen oder verwerfen. Verwerfen ändert keine gespeicherte Erinnerung.</p>
+  <form id="review-load-form">
+    <label for="review-id">Analyse-ID</label>
+    <input id="review-id" type="number" min="1" step="1" required />
+    <button type="submit">Analyse laden</button>
+    <button type="button" id="review-latest">Letzte Analyse</button>
+  </form>
+  <div id="review-status" role="status"></div>
+  <div id="review-list"></div>
+  <button type="button" id="review-close">Schließen</button>
+</dialog>
+
 <div id="gpu-panel" class="hidden"></div>
 
 <div id="chat" role="log" aria-live="polite" aria-label="Chatverlauf"></div>
@@ -601,6 +620,7 @@
       <button type="button" data-command="analysiere die letzten 2 Tage neu mit Hauptmodell" data-select="2">Erinnerungen mit Hauptmodell neu analysieren</button>
       <button type="button" data-command="Analyse Status">Letzte Analyse und Vorschläge anzeigen</button>
       <button type="button" data-command="Analyse Status &lt;ID&gt;" data-select="&lt;ID&gt;">Bestimmte Analyse anzeigen</button>
+      <button type="button" id="review-open">Vorschläge im Dialog prüfen</button>
       <button type="button" data-command="Analyse anwenden &lt;Analyse-ID&gt; &lt;Vorschlag-ID&gt;" data-select="&lt;Analyse-ID&gt;">Einzelnen Vorschlag nach Prüfung bestätigen</button>
       <div id="admin-commands" class="hidden">
         <h2>Administration</h2>
@@ -688,6 +708,148 @@
       }
     } catch (error) { knowledgeError.textContent = error.message; }
   }
+
+  const reviewDialog = document.getElementById('review-dialog');
+  const reviewList = document.getElementById('review-list');
+  const reviewStatus = document.getElementById('review-status');
+  const reviewIdInput = document.getElementById('review-id');
+
+  async function reviewRequest(path, method = 'GET') {
+    if (!session?.token) throw new Error('Bitte anmelden.');
+    const response = await fetch(`${path}?${new URLSearchParams({ session_token: session.token })}`, { method });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || data.error || 'Analyse konnte nicht geladen werden.');
+    return data;
+  }
+
+  function reviewActionLabel(action) {
+    return ({
+      add: 'Neue Erinnerung',
+      replace: 'Erinnerung ändern',
+      delete: 'Löschhinweis (nur manuell)',
+      unlink: 'Wiki-Verknüpfung entfernen',
+      move_to_relation: 'Als Beziehungserinnerung speichern',
+    })[action] || 'Vorschlag';
+  }
+
+  async function showReview(review) {
+    reviewIdInput.value = review.id;
+    reviewList.replaceChildren();
+    const statusLabel = ({ queued: 'vorgemerkt', running: 'läuft', completed: 'fertig', failed: 'fehlgeschlagen' })[review.status] || review.status;
+    reviewStatus.textContent = `Analyse #${review.id}: ${statusLabel}. ` +
+      (review.total_count ? `${review.checked_count} von ${review.total_count} Nachrichten ausgewertet. ` : '') +
+      `${review.candidates.length} offene Vorschläge.`;
+    if (review.error) reviewStatus.textContent += ` Fehler: ${review.error}`;
+    if (!review.candidates.length) return;
+
+    for (const candidate of review.candidates) {
+      const card = document.createElement('article');
+      card.className = 'review-card';
+      const title = document.createElement('strong');
+      const metadata = [candidate.category, candidate.temporal, candidate.relation_name, candidate.relation_type]
+        .filter(Boolean).join(' · ');
+      title.textContent = `${reviewActionLabel(candidate.action)}${metadata ? ` · ${metadata}` : ''}`;
+      card.append(title);
+      if (candidate.content) {
+        const current = document.createElement('p');
+        current.textContent = `Bisher: ${candidate.content}`;
+        card.append(current);
+      }
+      if (candidate.proposed_content) {
+        const proposed = document.createElement('p');
+        proposed.textContent = `Vorschlag: ${candidate.proposed_content}`;
+        card.append(proposed);
+      }
+      if (candidate.reason) {
+        const reason = document.createElement('p');
+        reason.textContent = `Grund: ${candidate.reason}`;
+        card.append(reason);
+      }
+      if (candidate.ttl_hours) {
+        const expiry = document.createElement('p');
+        expiry.textContent = `Läuft in ${candidate.ttl_hours} Stunden ab.`;
+        card.append(expiry);
+      }
+      if (candidate.evidence) {
+        const evidence = document.createElement('p');
+        evidence.className = 'review-evidence';
+        evidence.textContent = `Beleg: „${candidate.evidence}“`;
+        card.append(evidence);
+      }
+      if (candidate.action === 'delete') {
+        const note = document.createElement('p');
+        note.textContent = 'Dieser Hinweis löscht nichts. Falls du die Erinnerung entfernen möchtest, öffne sie in „Erinnerungen / Wiki“ und lösche sie dort manuell.';
+        card.append(note);
+        if (candidate.content) {
+          const manage = document.createElement('button');
+          manage.type = 'button';
+          manage.textContent = 'In Erinnerungen / Wiki suchen';
+          manage.addEventListener('click', () => {
+            reviewDialog.close();
+            knowledgeKind.value = candidate.source === 'relation_memory' ? 'relation-memory' : 'memory';
+            document.getElementById('knowledge-query').value = candidate.content;
+            knowledgeDialog.showModal();
+            knowledgeOffset = 0;
+            loadKnowledge();
+          });
+          card.append(manage);
+        }
+      } else {
+        const apply = document.createElement('button');
+        apply.type = 'button';
+        apply.textContent = 'Übernehmen';
+        apply.addEventListener('click', async () => {
+          apply.disabled = true;
+          try {
+            await reviewRequest(`/v1/reviews/${review.id}/candidates/${candidate.id}/apply`, 'POST');
+            await loadReview(review.id);
+          } catch (error) {
+            reviewStatus.textContent = error.message;
+            apply.disabled = false;
+          }
+        });
+        card.append(apply);
+      }
+      const dismiss = document.createElement('button');
+      dismiss.type = 'button';
+      dismiss.textContent = 'Nicht übernehmen';
+      dismiss.addEventListener('click', async () => {
+        dismiss.disabled = true;
+        try {
+          await reviewRequest(`/v1/reviews/${review.id}/candidates/${candidate.id}`, 'DELETE');
+          await loadReview(review.id);
+        } catch (error) {
+          reviewStatus.textContent = error.message;
+          dismiss.disabled = false;
+        }
+      });
+      card.append(dismiss);
+      reviewList.append(card);
+    }
+  }
+
+  async function loadReview(id) {
+    reviewStatus.textContent = 'Analyse wird geladen…';
+    reviewList.replaceChildren();
+    try {
+      const review = await reviewRequest(id === 'latest' ? '/v1/reviews/latest' : `/v1/reviews/${encodeURIComponent(id)}`);
+      await showReview(review);
+    } catch (error) {
+      reviewStatus.textContent = error.message;
+    }
+  }
+
+  document.getElementById('review-open').addEventListener('click', () => {
+    commandMenu.open = false;
+    reviewDialog.showModal();
+    loadReview('latest');
+  });
+  document.getElementById('review-load-form').addEventListener('submit', event => {
+    event.preventDefault();
+    if (reviewIdInput.reportValidity()) loadReview(reviewIdInput.value);
+  });
+  document.getElementById('review-latest').addEventListener('click', () => loadReview('latest'));
+  document.getElementById('review-close').addEventListener('click', () => reviewDialog.close());
 
   document.getElementById('knowledge-btn').addEventListener('click', () => {
     knowledgeDialog.showModal();

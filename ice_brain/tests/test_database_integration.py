@@ -474,6 +474,24 @@ class DatabaseIntegrationTests(unittest.TestCase):
             apply_review("reviewer", job[0])
         with self.assertRaisesRegex(ValueError, "nur zur Prüfung"):
             apply_review("reviewer", job[0], delete_candidate)
+        review_api = self.client.get(f"/v1/reviews/{job[0]}", params={"session_token": token})
+        self.assertEqual(review_api.status_code, 200)
+        self.assertEqual(review_api.json()["id"], job[0])
+        self.assertEqual(len(review_api.json()["candidates"]), len(candidates))
+        self.assertEqual(
+            self.client.get(f"/v1/reviews/{job[0]}", params={"session_token": server._new_token("admin")}).status_code,
+            404,
+        )
+        self.assertEqual(self.client.get(
+            "/v1/reviews/latest", params={"session_token": "invalid"},
+        ).status_code, 401)
+        discarded = self.client.delete(
+            f"/v1/reviews/{job[0]}/candidates/{delete_candidate}", params={"session_token": token},
+        )
+        self.assertEqual(discarded.status_code, 200, discarded.text)
+        self.assertEqual(self.client.delete(
+            f"/v1/reviews/{job[0]}/candidates/{delete_candidate}", params={"session_token": token},
+        ).status_code, 404)
 
         with get_connection() as conn:
             cursor = conn.cursor()
@@ -502,8 +520,14 @@ class DatabaseIntegrationTests(unittest.TestCase):
             cursor.execute("UPDATE review_candidates c JOIN user_memory m ON m.id = c.memory_id SET c.memory_updated_at = m.updated_at WHERE c.job_id = %s", (job[0],))
             conn.commit()
             cursor.close()
+        add_candidate = next(c[-1] for c in candidates if c[0] == "add")
+        applied_via_api = self.client.post(
+            f"/v1/reviews/{job[0]}/candidates/{add_candidate}/apply", params={"session_token": token},
+        )
+        self.assertEqual(applied_via_api.status_code, 200, applied_via_api.text)
+        self.assertEqual(applied_via_api.json()["applied"], 1)
         for candidate in candidates:
-            if candidate[0] == "delete":
+            if candidate[0] == "delete" or candidate[-1] == add_candidate:
                 continue
             payload["messages"] = [{"role": "user", "content": f"Analyse anwenden {job[0]} {candidate[-1]}"}]
             self.assertIn("1 Vorschlag übernommen", self.client.post("/v1/chat/completions", json=payload).json()["choices"][0]["message"]["content"])

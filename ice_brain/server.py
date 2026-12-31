@@ -2680,6 +2680,93 @@ async def delete_knowledge(kind: str, entry_id: int, session_token: str,
     return {"ok": True}
 
 
+def _review_payload(review: tuple) -> dict:
+    (job_id, days, status, checked, error, model_name, version, review_type,
+     show_progress, total_count, candidates) = review
+    return {
+        "id": job_id,
+        "days": days,
+        "status": status,
+        "checked_count": checked,
+        "total_count": total_count,
+        "error": error,
+        "model_name": model_name,
+        "review_version": version,
+        "review_type": review_type,
+        "show_progress": show_progress,
+        "candidates": [
+            {
+                "action": row[0],
+                "source": row[1],
+                "memory_id": row[2],
+                "content": row[3],
+                "proposed_content": row[4],
+                "reason": row[5],
+                "evidence": row[6],
+                "category": row[7],
+                "temporal": row[8],
+                "ttl_hours": row[9],
+                "relation_name": row[10],
+                "relation_type": row[11],
+                "id": row[12],
+            }
+            for row in candidates
+        ],
+    }
+
+
+@app.get("/v1/reviews/latest")
+async def latest_review(session_token: str) -> dict:
+    user_id = _resolve_token(session_token)
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Nicht authentifiziert.")
+    from db.review import get_review
+    review = await asyncio.to_thread(get_review, user_id)
+    if review is None:
+        raise HTTPException(status_code=404, detail="Analyse nicht gefunden.")
+    return _review_payload(review)
+
+
+@app.get("/v1/reviews/{review_id}")
+async def review_details(review_id: int, session_token: str) -> dict:
+    user_id = _resolve_token(session_token)
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Nicht authentifiziert.")
+    from db.review import get_review
+    review = await asyncio.to_thread(get_review, user_id, review_id)
+    if review is None:
+        raise HTTPException(status_code=404, detail="Analyse nicht gefunden.")
+    return _review_payload(review)
+
+
+@app.post("/v1/reviews/{review_id}/candidates/{candidate_id}/apply")
+async def apply_review_candidate(review_id: int, candidate_id: int, session_token: str) -> dict:
+    user_id = _resolve_token(session_token)
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Nicht authentifiziert.")
+    from db.review import apply_review
+    try:
+        count = await asyncio.to_thread(apply_review, user_id, review_id, candidate_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "applied": count}
+
+
+@app.delete("/v1/reviews/{review_id}/candidates/{candidate_id}")
+async def discard_review_candidate_api(review_id: int, candidate_id: int, session_token: str) -> dict:
+    user_id = _resolve_token(session_token)
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Nicht authentifiziert.")
+    from db.review import discard_review_candidate
+    try:
+        discarded = await asyncio.to_thread(discard_review_candidate, user_id, review_id, candidate_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not discarded:
+        raise HTTPException(status_code=404, detail="Offener Vorschlag nicht gefunden.")
+    return {"ok": True}
+
+
 # ---------------------------------------------------------------------------
 # Admin API endpoints for manual worker triggers
 # ---------------------------------------------------------------------------
