@@ -34,6 +34,18 @@ def _json_response(manager, prompt: str):
     return json.loads(raw)
 
 
+def _validated_response(manager, prompt: str, valid, error: str):
+    for attempt in range(2):
+        try:
+            result = _json_response(manager, prompt)
+        except json.JSONDecodeError:
+            result = None
+        if valid(result):
+            return result
+        logger.warning("Review CPU response invalid (attempt %d): %s", attempt + 1, error)
+    raise ValueError(error)
+
+
 def _claim():
     with get_connection() as conn:
         cursor = conn.cursor()
@@ -59,9 +71,9 @@ def _load_inputs(user_id: str, cutoff, end_at):
         )
         messages = [row[0] for row in cursor.fetchall()]
         cursor.execute(
-            "SELECT 'user_memory', id, content, updated_at FROM user_memory "
+            "SELECT 'user_memory', id, content, updated_at, category, temporal FROM user_memory "
             "WHERE user_id = %s AND is_core = FALSE AND category != 'timezone' AND updated_at >= %s AND updated_at <= %s "
-            "UNION ALL SELECT 'relation_memory', rm.id, rm.content, rm.updated_at "
+            "UNION ALL SELECT 'relation_memory', rm.id, rm.content, rm.updated_at, rm.category, rm.temporal "
             "FROM relation_memory rm JOIN relations r ON r.id = rm.relation_id "
             "WHERE r.user_id = %s AND rm.updated_at >= %s AND rm.updated_at <= %s ORDER BY 1, 2 LIMIT %s",
             (user_id, cutoff, end_at, user_id, cutoff, end_at, MAX_MEMORIES + 1),
@@ -85,7 +97,7 @@ def _load_inputs(user_id: str, cutoff, end_at):
     return messages, memories, links
 
 
-def _proposals(manager, messages: list[str], memories: list[tuple], links: list[tuple] = ()) -> list[tuple]:
+def _proposals(manager, messages: list[str], memories: list[tuple], links: list[tuple] = (), warnings: list[str] | None = None) -> list[tuple]:
     if not messages:
         raise ValueError("Keine gespeicherten Nutzernachrichten im gewählten Zeitraum gefunden.")
     context = json.dumps(messages, ensure_ascii=False)
@@ -95,37 +107,46 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
     if len(existing) > MAX_TEXT:
         raise ValueError("Die Erinnerungen sind für einen Durchlauf zu lang.")
     output = []
-    for source, memory_id, content, updated_at in memories:
-        result = _json_response(
+    for source, memory_id, content, updated_at, category, temporal in memories:
+        result = _validated_response(
             manager,
             "Prüfe diese gespeicherte Erinnerung ausschließlich anhand der Nutzernachrichten. "
             "Nur bei eindeutigen Belegen schlage delete oder replace vor; sonst keep. "
             "Niemals aus dem Kontext Tatsachen erfinden. "
             "Gib nur JSON zurück: {\"action\":\"keep|delete|replace\","
             "\"proposed\":\"neuer vollständiger Fakt oder leer\","
+            "\"category\":\"hobby|preference oder leer\","
             "\"reason\":\"kurze Begründung\",\"evidence\":\"exaktes Zitat aus einer Nutzernachricht\"}. "
+            "Kategorie hobby oder preference nur angeben, wenn es ausdrücklich eine dauerhafte Vorliebe ist; "
+            "sonst leer lassen. Damit wird diese Erinnerung nach Bestätigung dauerhaft gespeichert. "
             f"\nErinnerung: {json.dumps(content, ensure_ascii=False)}"
+            f"\nBisherige Kategorie: {category}; zeitlich: {temporal}."
             f"\nWeitere Erinnerungen: {existing}\nNutzernachrichten: {context}",
+            lambda value: isinstance(value, dict) and isinstance(value.get("action"), str)
+            and value["action"] in {"keep", "delete", "replace"},
+            "Das CPU-Modell hat eine ungültige Analyse geliefert.",
         )
-        if not isinstance(result, dict) or result.get("action") not in {"keep", "delete", "replace"}:
-            raise ValueError("Das CPU-Modell hat eine ungültige Analyse geliefert.")
         action = result["action"]
         if action == "keep":
             continue
         evidence = result.get("evidence", "")
         reason = result.get("reason", "")
         proposed = result.get("proposed", "")
+        new_category = result.get("category")
+        if new_category not in ("hobby", "preference") or source != "user_memory":
+            new_category = None
         if not isinstance(evidence, str) or not evidence.strip() or len(evidence) > 1000 or not any(evidence in m for m in messages):
             continue
         if not isinstance(reason, str) or not reason.strip() or len(reason) > 500:
             continue
         if action == "replace" and (
             not isinstance(proposed, str) or not proposed.strip()
-            or len(proposed) > 500 or proposed.strip() == content
+            or len(proposed) > 500
+            or (proposed.strip() == content and (not new_category or (new_category == category and temporal == "permanent")))
         ):
             continue
         output.append((source, action, memory_id, None, content, proposed.strip() if action == "replace" else None,
-                       None, evidence, updated_at, reason.strip()))
+                       new_category if action == "replace" else None, evidence, updated_at, reason.strip()))
 
     changed = {(row[0], row[2]) for row in output}
     for source, memory_id, content, updated_at, cache_id, title, summary in links:
@@ -133,25 +154,39 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
         if (parent_source, memory_id) in changed:
             continue
         article = f"{title}\n{summary[:500]}"
-        result = _json_response(
-            manager,
-            "Prüfe, ob der Wikipedia-Artikel als allgemeines Hintergrundwissen zu dieser "
-            "Erinnerung passt. Entferne eine Verknüpfung nur bei klarer Unpassendheit; "
-            "bei Unsicherheit behalte sie. Antworte nur als JSON: "
-            '{"action":"keep|unlink","reason":"kurze Begründung"}. '
+        prompt = (
+            "Passt der Artikel als Hintergrundwissen zur Erinnerung? Im Zweifel keep. "
+            'Antworte nur als JSON: {"action":"keep","reason":""} oder '
+            '{"action":"unlink","reason":"Begründung"}. '
             f"\nErinnerung: {json.dumps(content, ensure_ascii=False)}"
-            f"\nArtikel: {json.dumps(article, ensure_ascii=False)}",
+            f"\nArtikel: {json.dumps(article, ensure_ascii=False)}"
         )
-        if not isinstance(result, dict) or result.get("action") not in {"keep", "unlink"}:
-            raise ValueError("Das CPU-Modell hat eine ungültige Verknüpfungsprüfung geliefert.")
+        result = None
+        for attempt in range(2):
+            try:
+                result = _json_response(manager, prompt)
+            except json.JSONDecodeError:
+                result = None
+            if isinstance(result, dict) and isinstance(result.get("action"), str) and result["action"] in {"keep", "unlink"}:
+                break
+            logger.warning("Review link %d/%d: invalid CPU response (attempt %d)", memory_id, cache_id, attempt + 1)
+        else:
+            if warnings is not None:
+                warnings.append("Eine Recherche-Verknüpfung konnte nicht geprüft werden und bleibt unverändert.")
+            continue
         reason = result.get("reason")
-        if result["action"] == "unlink" and isinstance(reason, str) and reason.strip() and len(reason) <= 500:
+        if result["action"] == "unlink":
+            if not isinstance(reason, str) or not reason.strip() or len(reason) > 500:
+                logger.warning("Review link %d/%d: unlink has no valid reason", memory_id, cache_id)
+                if warnings is not None:
+                    warnings.append("Eine Recherche-Verknüpfung konnte nicht geprüft werden und bleibt unverändert.")
+                continue
             output.append((source, "unlink", memory_id, cache_id, content, article,
                            None, article, updated_at, reason.strip()))
 
     for start in range(0, len(messages), 8):
         batch = messages[start:start + 8]
-        result = _json_response(
+        result = _validated_response(
             manager,
             "Extrahiere höchstens drei ausdrücklich vom Benutzer über sich selbst genannte, "
             "dauerhaft nützliche neue Fakten. Keine Fakten über andere Personen, keine Vermutungen. "
@@ -160,9 +195,9 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
             "wenn keine neuen Fakten vorhanden sind, gib [] aus. "
             f"\nBereits gespeicherte Fakten: {existing}\nNutzernachrichten: "
             + json.dumps(batch, ensure_ascii=False),
+            lambda value: isinstance(value, list),
+            "Das CPU-Modell hat eine ungültige Extraktion geliefert.",
         )
-        if not isinstance(result, list):
-            raise ValueError("Das CPU-Modell hat eine ungültige Extraktion geliefert.")
         for item in result[:3]:
             if not isinstance(item, dict):
                 continue
@@ -179,6 +214,17 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
             if any(row[1] in {"add", "replace"} and row[5].casefold() == fact.casefold() for row in output):
                 continue
             output.append(("user_memory", "add", None, None, "", fact, category, evidence, None, "Neu aus dem Gespräch extrahiert"))
+    from db.memory import _explicit_favorite_facts
+    for message in messages:
+        for fact, evidence in _explicit_favorite_facts(message):
+            if len(fact) > 500 or len(evidence) > 1000:
+                continue
+            if fact.casefold() in {row[2].casefold() for row in memories}:
+                continue
+            if any(row[1] in {"add", "replace"} and row[5].casefold() == fact.casefold() for row in output):
+                continue
+            output.append(("user_memory", "add", None, None, "", fact, "preference", evidence, None,
+                           "Ausdrücklich genannte Favoriten"))
     return output
 
 
@@ -191,7 +237,8 @@ def run_next_review(manager) -> bool:
     job_id, user_id, cutoff, end_at = job
     try:
         messages, memories, links = _load_inputs(user_id, cutoff, end_at)
-        candidates = _proposals(manager, messages, memories, links)
+        warnings = []
+        candidates = _proposals(manager, messages, memories, links, warnings)
         with get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("DELETE FROM review_candidates WHERE job_id = %s", (job_id,))
@@ -203,8 +250,8 @@ def run_next_review(manager) -> bool:
                     (job_id, *candidate),
                 )
             cursor.execute(
-                "UPDATE review_jobs SET status = 'completed', checked_count = %s WHERE id = %s",
-                (len(memories), job_id),
+                "UPDATE review_jobs SET status = 'completed', checked_count = %s, error = %s WHERE id = %s",
+                (len(memories), f"{len(warnings)} Recherche-Verknüpfung(en) konnten nicht geprüft werden und bleiben unverändert." if warnings else None, job_id),
             )
             conn.commit()
             cursor.close()

@@ -99,6 +99,8 @@ spec:
               value: qwen3-30b-a3b
             - name: ICE_CPU_MODEL
               value: Qwen/Qwen2.5-0.5B-Instruct
+            - name: ICE_CPU_THREADS
+              value: "14"
             - name: ICE_BACKGROUND_RESEARCH
               valueFrom:
                 configMapKeyRef:
@@ -154,10 +156,10 @@ spec:
           resources:
             requests:
               memory: 2Gi
-              cpu: "1"
+              cpu: "14"
             limits:
               memory: 8Gi
-              cpu: "8"
+              cpu: "14"
           volumeMounts:
             - name: embedding-cache
               mountPath: /data

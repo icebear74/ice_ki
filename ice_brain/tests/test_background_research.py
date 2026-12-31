@@ -61,12 +61,12 @@ class BackgroundResearchTests(unittest.TestCase):
         transformers.AutoTokenizer.from_pretrained.return_value = tokenizer
         transformers.AutoModelForCausalLM.from_pretrained.return_value = model
         with patch.dict(sys.modules, {"torch": torch, "transformers": transformers}):
-            manager = CpuLLMManager("test-model")
+            manager = CpuLLMManager("test-model", threads=14)
             manager.load()
             self.assertTrue(manager.is_ready("router"))
             self.assertEqual(manager.chat_completion("router", [Mock(role="user", content="test")]), "[]")
         model.to.assert_called_once_with("cpu")
-        torch.set_num_threads.assert_called_once_with(4)
+        torch.set_num_threads.assert_called_once_with(14)
         self.assertFalse(tokenizer.apply_chat_template.call_args.kwargs["return_dict"])
 
     def test_comprehensive_research_follows_two_link_levels(self):

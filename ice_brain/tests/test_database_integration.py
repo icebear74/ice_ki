@@ -248,8 +248,8 @@ class DatabaseIntegrationTests(unittest.TestCase):
                 "('reviewer', 'user', 'Ich mag Kräutertee und ich mag Achterbahnen, aber ich mag keinen Kaffee')"
             )
             cursor.execute(
-                "INSERT INTO user_memory (user_id, category, content) VALUES "
-                "('reviewer', 'preference', 'Mag Tee')"
+                "INSERT INTO user_memory (user_id, category, content, temporal, expires_at) VALUES "
+                "('reviewer', 'mood', 'Mag Tee', 'current', DATE_ADD(NOW(), INTERVAL 1 DAY))"
             )
             memory_id = cursor.lastrowid
             cursor.execute(
@@ -281,7 +281,7 @@ class DatabaseIntegrationTests(unittest.TestCase):
         self.assertIn("Neuanalyse #", result.json()["choices"][0]["message"]["content"])
         manager = types.SimpleNamespace(is_ready=lambda role: True)
         outputs = [
-            {"action": "replace", "proposed": "Mag Kräutertee", "reason": "Präzisierung", "evidence": "Ich mag Kräutertee"},
+            {"action": "replace", "proposed": "Mag Kräutertee", "category": "preference", "reason": "Präzisierung", "evidence": "Ich mag Kräutertee"},
             {"action": "keep"},
             {"action": "delete", "reason": "Widersprochen", "evidence": "ich mag keinen Kaffee"},
             {"action": "unlink", "reason": "Nicht zum Hobby passend"},
@@ -292,6 +292,7 @@ class DatabaseIntegrationTests(unittest.TestCase):
         payload["messages"] = [{"role": "user", "content": "Analyse Status"}]
         preview = self.client.post("/v1/chat/completions", json=payload).json()["choices"][0]["message"]["content"]
         self.assertIn("Mag Kräutertee", preview)
+        self.assertIn("dauerhaft, ohne Ablaufdatum", preview)
         self.assertIn("Mag Achterbahnen", preview)
         self.assertIn("Verknüpfung entfernen", preview)
         self.assertIn("Unpassend", preview)
@@ -345,6 +346,8 @@ class DatabaseIntegrationTests(unittest.TestCase):
             self.assertEqual(cursor.fetchone()[0], 0)
             cursor.execute("SELECT COUNT(*) FROM wiki_cache WHERE id = %s", (unrelated_id,))
             self.assertEqual(cursor.fetchone()[0], 1)
+            cursor.execute("SELECT category, temporal, expires_at FROM user_memory WHERE id = %s", (memory_id,))
+            self.assertEqual(cursor.fetchone(), ("preference", "permanent", None))
             cursor.close()
 
     def test_time_and_permanent_locations_in_unrelated_chat(self):
@@ -380,6 +383,34 @@ class DatabaseIntegrationTests(unittest.TestCase):
         self.assertIn("Wohnt in Musterstadt", system)
         self.assertIn("Wohnort nicht mit Arbeitsort verwechseln", system)
         self.assertNotIn("Geheimstadt", system)
+
+    def test_cpu_extraction_stores_hobby_and_named_favorites(self):
+        from db.connection import get_connection
+        from db.memory import extract_memories_sync
+
+        model = types.SimpleNamespace(
+            compact_memory_extraction=True,
+            is_ready=lambda role: True,
+            chat_completion=lambda **kwargs: json.dumps({"facts": [{
+                "subject": "user", "content": "Fährt gerne Achterbahn",
+                "category": "hobby", "temporal": "permanent", "ttl": None,
+            }]}),
+        )
+        extract_memories_sync(
+            "coaster-test", "Wusstest du, dass ich gerne Achterbahn fahre? "
+            "Meine Lieblingsachterbahnen sind Taron und Voltron.", model,
+        )
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT category, content, temporal, expires_at FROM user_memory "
+                "WHERE user_id = 'coaster-test' ORDER BY id"
+            )
+            self.assertEqual(cursor.fetchall(), [
+                ("hobby", "Fährt gerne Achterbahn", "permanent", None),
+                ("preference", "Lieblingsachterbahnen sind Taron und Voltron", "permanent", None),
+            ])
+            cursor.close()
 
 
 if __name__ == "__main__":

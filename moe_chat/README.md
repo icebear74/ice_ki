@@ -12,6 +12,12 @@ Start zusätzlich heruntergeladen und benötigt Arbeitsspeicher; das MoE auf der
 GPU wird dafür nicht verwendet. Solange das CPU-Modell lädt oder nicht verfügbar
 ist, fallen diese Hintergrundfunktionen aus; fehlgeschlagene Ladevorgänge werden
 alle fünf Minuten erneut versucht.
+Das CPU-Modell nutzt standardmäßig 14 Threads (`ICE_CPU_THREADS` in
+`k8s/brain.yaml`); der Brain-Container fordert 14 CPUs an und ist auf 14 begrenzt.
+Der Modellcontainer fordert zusätzlich zwei CPUs an und kann zeitweise weitere
+nutzen. Sind insgesamt nicht mindestens 16 CPUs für den Pod verfügbar, bleibt
+er beim Scheduling ausstehend; Threadzahl und CPU-Anforderung müssen dann
+gemeinsam reduziert werden. Mehr Threads erhöhen nicht die Modellqualität.
 
 Voraussetzungen sind ein **x86-64**-Node mit P100, k3s und NVIDIA-Runtime wie
 unten beschrieben, MariaDB **ab 11.7**, das Kommando `mariadb` oder `mysql`
@@ -118,6 +124,8 @@ Quellenauszug. Das CPU-Modell schlägt gegebenenfalls das Entfernen oder Verfein
 von Erinnerungen, neue persönliche Fakten und das Entfernen unpassender
 Recherche-Verknüpfungen vor. Prüfe die Vorschläge:
 Das kleine Modell kann etwas übersehen oder falsch interpretieren.
+Ist eine Recherche-Verknüpfung nach zwei Versuchen nicht prüfbar, bleibt sie
+unverändert und wird im Status als Hinweis ausgewiesen.
 
 Erst `Analyse anwenden <ID>` übernimmt **alle** Vorschläge; Löschen ist dabei
 endgültig. Hat sich eine betroffene Erinnerung seit der Vorschau geändert,

@@ -7,6 +7,8 @@ logger = logging.getLogger(__name__)
 
 
 class CpuLLMManager:
+    compact_memory_extraction = True
+
     def __init__(self, model_id: str, threads: int = 4) -> None:
         self.model_id = model_id
         self.threads = threads

@@ -356,7 +356,10 @@ async def startup() -> None:
     cpu_model = os.environ.get("ICE_CPU_MODEL", "").strip()
     if cpu_model:
         from cpu_llm import CpuLLMManager  # noqa: PLC0415
-        background_llm_manager = CpuLLMManager(cpu_model)
+        cpu_threads = int(os.environ.get("ICE_CPU_THREADS", "4"))
+        if cpu_threads < 1:
+            raise ValueError("ICE_CPU_THREADS muss mindestens 1 sein.")
+        background_llm_manager = CpuLLMManager(cpu_model, threads=cpu_threads)
 
         async def load_cpu_model() -> None:
             while not background_llm_manager.is_ready("main"):
@@ -729,6 +732,8 @@ _ANTI_HALLUCINATION_NOTE = (
     "\n- Du hast KEINEN Internetzugang und kannst KEINE Websuchen durchführen."
     "\n- Erfinde NIEMALS URLs, Links, Webseiten oder Suchergebnisse."
     "\n- Wenn du etwas nicht weißt, sage es ehrlich. Halluziniere keine Fakten."
+    "\n- Die Erinnerungsextraktion läuft erst nach deiner Antwort im Hintergrund."
+    " Behaupte nicht, eine neue Information gespeichert zu haben; du erhältst keine Speicherbestätigung."
     "\n- Nutze [WIKI_SEARCH: ...] wenn du Fakten nachschlagen musst."
     "\n- Wenn du Wikipedia-Daten erhältst, nutze NUR diese als Faktenquelle."
     "\n- LEBENSTATUS: Falls Wikipedia-Daten ein Sterbedatum oder einen Tod für eine Person enthalten,"
@@ -1635,17 +1640,19 @@ async def chat_completion(
                     labels = {"queued": "wartet", "running": "läuft", "completed": "fertig", "applied": "angewendet", "failed": "fehlgeschlagen"}
                     reply = f"**Analyse #{review_id}:** {labels.get(status, status)}, Zeitraum {days} Tage, {checked} Erinnerungen geprüft."
                     if error:
-                        reply += f"\nFehler: {error}"
+                        reply += f"\n{'Hinweis' if status == 'completed' else 'Fehler'}: {error}"
                     if status == "completed":
                         if not proposals:
                             reply += "\nKeine Änderungen vorgeschlagen."
                         else:
-                            for action, source, memory_id, content, proposed, reason, evidence in proposals:
+                            for action, source, memory_id, content, proposed, reason, evidence, category in proposals:
                                 title = {"delete": "Entfernen", "replace": "Verfeinern", "add": "Neu", "unlink": "Verknüpfung entfernen"}[action]
                                 kind = "persönliche Erinnerung" if source in {"user_memory", "memory_knowledge_link"} else "Beziehungserinnerung"
                                 reply += f"\n\n**{title} ({kind}):** {content if action != 'add' else proposed}"
                                 if action == "replace":
                                     reply += f"\n→ {proposed}"
+                                    if category:
+                                        reply += f"\nKategorie: {category}; dauerhaft, ohne Ablaufdatum"
                                 label = "Artikel" if action == "unlink" else "Beleg"
                                 reply += f"\nGrund: {reason}\n{label}: „{evidence}“"
                             reply += (
@@ -1718,7 +1725,7 @@ async def chat_completion(
             "",
             "**Konversation:**",
             "  Schreibe einfach deine Frage oder Nachricht – ice_brain antwortet.",
-            "  Persönliche Informationen werden automatisch gespeichert und später abgerufen.",
+            "  Persönliche Informationen können im Hintergrund extrahiert und später abgerufen werden.",
             "",
             "**Hintergrundrecherche:**",
             "  `informiere dich über <Thema>` – kleine Wikipedia-Recherche starten",

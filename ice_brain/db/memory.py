@@ -60,26 +60,7 @@ _VALID_CATEGORIES = set(_CATEGORY_TTL.keys())
 # Tuneable thresholds
 _MAX_MEMORIES_FOR_PROMPT = 20       # memories injected into system prompt
 _MAX_SIMILARITY_SEARCH_ROWS = 50    # rows scanned for deduplication per category
-_MIN_WORD_LENGTH_FOR_SIMILARITY = 4 # minimum word length used for similarity matching
 _MIN_MESSAGE_LENGTH = 4             # messages shorter than this are not extracted
-
-# Generic high-frequency words that appear as the first word in many memory entries
-# and must NOT be used alone as a similarity key (they would cause false duplicates).
-# Example: "Möchte mit 'Sir' angesprochen werden" vs.
-#          "Möchte wie ein ungehobelter Mensch angesprochen werden"
-# both start with "Möchte" – without this guard they would incorrectly be treated
-# as duplicates and the second would overwrite the first.
-_SIMILARITY_STOP_WORDS: frozenset[str] = frozenset({
-    # German verbs / modal / auxiliary commonly used as memory entry prefixes
-    "möchte", "mag", "magst", "will", "will,", "muss", "kann", "soll",
-    "hat", "hatte", "haben", "ist", "war", "sind", "waren",
-    "wird", "wurde", "wäre", "geht", "fährt", "macht", "trinkt",
-    "isst", "spielt", "liebt", "hasst", "kennt", "wohnt", "lebt",
-    "arbeitet", "schläft", "liest", "hört", "sieht", "sucht",
-    # English equivalents (in case mixed-language entries occur)
-    "likes", "loves", "hates", "wants", "needs", "has", "have",
-    "is", "was", "are", "were", "does", "will", "would", "prefers",
-})
 
 _TTL_MAP: dict[str, int] = {
     "1h": 1,
@@ -260,6 +241,18 @@ Output:
 {"facts": [], "ambiguities": []}
 """
 
+_CPU_EXTRACTION_SYSTEM_PROMPT = """\
+You extract personal facts from the current user message. Return only JSON:
+{"facts":[{"subject":"user","content":"German third-person fact","category":"hobby|preference|personal|location|activity|mood","importance":0.8,"temporal":"permanent|current|past","ttl":null}],"ambiguities":[]}
+Extract EVERY explicitly stated fact, including each named favorite. Never invent facts.
+Hobbies, likes and favorites are permanent with ttl null, not moods.
+Current activities are temporary. Questions may contain personal facts.
+For other people use their name as subject and include relation_type.
+Example input: "Wusstest du, dass ich gern Achterbahn fahre? Meine Lieblingsbahnen sind Taron und Voltron."
+Example output: {"facts":[{"subject":"user","content":"Fährt gerne Achterbahn","category":"hobby","importance":0.8,"temporal":"permanent","ttl":null},{"subject":"user","content":"Lieblingsachterbahnen sind Taron und Voltron","category":"preference","importance":0.8,"temporal":"permanent","ttl":null}],"ambiguities":[]}
+If no facts are stated, return {"facts":[],"ambiguities":[]}.
+"""
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -330,6 +323,34 @@ def _parse_facts(raw: str) -> list[dict]:
     """
     facts, _ = _parse_extraction_result(raw)
     return facts
+
+
+def _explicit_favorite_facts(message: str) -> list[tuple[str, str]]:
+    """Preserve explicitly named favorites without inferring names or preferences."""
+    pattern = r"\bmeine?\s+(lieblings[\wäöüß-]+)\s+(sind|ist)\s+([^.!?\n;]+)"
+    results = []
+    for match in re.finditer(pattern, message, flags=re.IGNORECASE):
+        names = re.split(r",?\s+und\s+ich\b", match.group(3), maxsplit=1, flags=re.IGNORECASE)[0].strip(" ,")
+        if not names or re.search(r"\b(?:nicht|keine?|kein|unbekannt)\b", names, re.IGNORECASE):
+            continue
+        evidence = message[match.start():match.start(3) + len(names)]
+        subject = match.group(1)
+        results.append((f"{subject[0].upper()}{subject[1:]} {match.group(2).lower()} {names}", evidence))
+    return results
+
+
+def _invalid_cpu_fact(fact: dict) -> bool:
+    content = str(fact.get("content", ""))
+    if "?" in content:
+        return True
+    if (re.search(r"\b(?:gerne?|lieblings\w*)\b", content, re.IGNORECASE)
+            and not re.search(r"\b(?:heute|morgen|jetzt|gerade|momentan|today|currently)\b", content, re.IGNORECASE)):
+        return (
+            str(fact.get("category", "")).lower() not in {"hobby", "preference"}
+            or str(fact.get("temporal", "permanent")).lower() != "permanent"
+            or fact.get("ttl") is not None
+        )
+    return False
 
 
 def _compute_expires_at(ttl_str: str | None, category: str) -> datetime | None:
@@ -421,11 +442,8 @@ def get_pending_ambiguity(user_id: str) -> dict | None:
 def _find_similar(cursor, user_id: str, category: str, content: str) -> int | None:
     """Return the id of an existing row that is similar to *content*, or None.
 
-    Two-stage matching:
-    1. Fast word-based substring check: the stored content contains one of the
-       first two meaningful words (≥4 chars) of the new content.
-    2. Fuzzy fallback via difflib.SequenceMatcher: ratio() ≥ 0.75 counts as a
-       match so that typos like "Phantasieland" vs "Phantasialand" are caught.
+    Whole-fact containment and fuzzy comparison catch close revisions without
+    treating a shared topic word alone as a duplicate.
 
     For ``location`` facts, also scans the ``preference`` category to catch old
     location facts that were stored under the wrong category (migration path).
@@ -449,29 +467,16 @@ def _find_similar(cursor, user_id: str, category: str, content: str) -> int | No
     if not rows:
         return None
 
-    # Use first two meaningful words (>= 4 chars, not generic stop-words) as keys.
-    # Stop-words like "Möchte", "Hat", "Trinkt" are intentionally excluded: they
-    # appear as the first word in many entries of the same category and would cause
-    # unrelated facts (e.g. two distinct preferences) to be falsely deduplicated.
-    words = [
-        w.lower()
-        for w in content.split()
-        if len(w) >= _MIN_WORD_LENGTH_FOR_SIMILARITY
-        and w.lower().rstrip(",.;:!?") not in _SIMILARITY_STOP_WORDS
-    ]
-
     content_lower = content.lower()
 
     for row_id, row_content in rows:
         row_lower = row_content.lower()
 
-        # Stage 1: fast word-based substring matching
-        if words:
-            for word in words[:2]:
-                if word in row_lower:
-                    return row_id
-
-        # Stage 2: fuzzy full-content comparison
+        # A shared topic alone does not make two distinct facts duplicates.
+        if min(len(content_lower), len(row_lower)) >= 8 and (
+            content_lower in row_lower or row_lower in content_lower
+        ):
+            return row_id
         ratio = difflib.SequenceMatcher(None, content_lower, row_lower).ratio()
         if ratio >= 0.75:
             return row_id
@@ -799,13 +804,13 @@ def extract_memories_sync(
             extraction_input = user_message
 
         # Append /no_think to suppress Qwen3's extended reasoning block.
+        compact = getattr(llm_manager, "compact_memory_extraction", False) is True
         messages = [
-            ChatMessage(role="system", content=_EXTRACTION_SYSTEM_PROMPT),
+            ChatMessage(role="system", content=_CPU_EXTRACTION_SYSTEM_PROMPT if compact else _EXTRACTION_SYSTEM_PROMPT),
             ChatMessage(role="user", content=f"{extraction_input}\n/no_think"),
         ]
 
-        # Use router model for extraction to keep P100 free for chat responses.
-        # The router (4B) handles structured JSON extraction well enough.
+        # Use the background model for extraction.
         _extraction_model = "router" if llm_manager.is_ready("router") else "main"
         raw = llm_manager.chat_completion(
             model_name=_extraction_model,
@@ -815,6 +820,33 @@ def extract_memories_sync(
         )
 
         facts_raw, ambiguities = _parse_extraction_result(raw)
+        if compact and (
+            any(isinstance(f, dict) and _invalid_cpu_fact(f) for f in facts_raw)
+            or (not facts_raw and re.search(r"\b(?:ich|meine?)\b.*\b(?:gerne?|lieblings\w*)\b", user_message, re.IGNORECASE))
+        ):
+            logger.warning("Memory extraction: invalid question or preference classification; retrying.")
+            messages[-1] = ChatMessage(role="user", content=(
+                f"{extraction_input}\n"
+                "Formuliere Aussagen, keine Fragen. Dauerhafte Vorlieben sind hobby oder preference, "
+                "niemals mood oder current. Nenne alle ausdrücklich genannten Favoriten."
+            ))
+            raw = llm_manager.chat_completion(
+                model_name=_extraction_model, messages=messages, temperature=0.0, max_tokens=2048,
+            )
+            facts_raw, ambiguities = _parse_extraction_result(raw)
+            facts_raw = [
+                f for f in facts_raw if isinstance(f, dict) and not _invalid_cpu_fact(f)
+            ]
+        if compact:
+            for content, _evidence in _explicit_favorite_facts(user_message):
+                if not any(
+                    isinstance(f, dict) and str(f.get("content", "")).strip().casefold() == content.casefold()
+                    for f in facts_raw
+                ):
+                    facts_raw.append({
+                        "subject": "user", "content": content, "category": "preference",
+                        "importance": 0.8, "temporal": "permanent", "ttl": None,
+                    })
         if not facts_raw and not ambiguities:
             logger.info(
                 "Memory extraction: no facts extracted for user %r. "

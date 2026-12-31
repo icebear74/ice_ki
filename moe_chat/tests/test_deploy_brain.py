@@ -84,6 +84,8 @@ esac
         self.assertIn("            - 127.0.0.1", manifest)
         self.assertIn("targetPort: brain-http", manifest)
         self.assertIn("registry.local:5000/ice-brain:1.0", manifest)
+        self.assertIn('name: ICE_CPU_THREADS\n              value: "14"', manifest)
+        self.assertEqual(manifest.count('cpu: "14"'), 2)
         self.assertIn('value: "192.0.2.10"', manifest)
         self.assertNotIn(db_password, manifest)
         self.assertNotIn(admin_password, first.stdout)

@@ -36,7 +36,7 @@ def get_review(user_id: str, job_id: int | None = None) -> tuple | None:
             cursor.close()
             return None
         cursor.execute(
-            "SELECT action, source, memory_id, content, proposed_content, reason, evidence "
+            "SELECT action, source, memory_id, content, proposed_content, reason, evidence, category "
             "FROM review_candidates WHERE job_id = %s ORDER BY id",
             (job[0],),
         )
@@ -100,6 +100,8 @@ def apply_review(user_id: str, job_id: int) -> int:
                     continue
                 if action == "replace" and not proposed:
                     raise ValueError("Die Vorschau enthält eine ungültige Änderung.")
+                if action == "replace" and category is not None and (source != "user_memory" or category not in {"hobby", "preference"}):
+                    raise ValueError("Die Vorschau enthält eine ungültige Kategorie.")
                 if source == "user_memory":
                     cursor.execute(
                         "SELECT content, updated_at FROM user_memory WHERE id = %s AND user_id = %s "
@@ -143,9 +145,12 @@ def apply_review(user_id: str, job_id: int) -> int:
                         cursor.execute("DELETE FROM memory_knowledge_link WHERE memory_id = %s", (memory_id,))
                         cursor.execute(
                             "UPDATE user_memory SET content = %s, embedding = VEC_FromText(%s), "
+                            "category = COALESCE(%s, category), "
+                            "temporal = IF(%s IS NULL, temporal, 'permanent'), "
+                            "expires_at = IF(%s IS NULL, expires_at, NULL), "
                             "enriched = FALSE, enriched_at = NULL, research_version = 0, research_attempted_at = NULL "
                             "WHERE id = %s AND user_id = %s",
-                            (proposed, vector, memory_id, user_id),
+                            (proposed, vector, category, category, category, memory_id, user_id),
                         )
                     else:
                         cursor.execute("DELETE FROM relation_knowledge_link WHERE memory_id = %s", (memory_id,))
