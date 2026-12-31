@@ -944,7 +944,7 @@ _TOPIC_QUESTION_RE = re.compile(
     r"|was\s+(?:ist|sind|war|waren|bedeutet|weiß|macht|kann)"
     r"|wer\s+(?:ist|war|sind|waren)"
     r"|wo\s+(?:ist|liegt|befindet|gibt|war)"
-    r"|wie\s+(?:ist|war|funktioniert|geht|heißt|alt)"
+    r"|wie\s+(?:ist|war|funktioniert|geht|heißt|alt|viele?|lange|oft|hoch|weit|kann|können)"
     r"|wann\s+(?:ist|war|wurde|hat|starb|geboren)"
     r"|can\s+you\s+tell"
     r"|do\s+you\s+know"
@@ -952,6 +952,7 @@ _TOPIC_QUESTION_RE = re.compile(
     r"|who\s+(?:is|was|are)"
     r"|when\s+(?:is|was|did)"
     r"|where\s+(?:is|was|are)"
+    r"|how\s+(?:many|much|long|often|high|far|old|is|are|was|were|does|do|did|can)"
     r"|gibt\s+es"
     r"|handelt\s+(?:es\s+)?sich"
     r"|erkl(?:är|aer)"
@@ -964,6 +965,12 @@ _TOPIC_QUESTION_RE = re.compile(
     r")",
     re.IGNORECASE,
 )
+
+
+def _is_explicit_topic_question(message: str) -> bool:
+    """Only search Wikipedia when the user actually asks about a topic."""
+    return bool(_TOPIC_QUESTION_RE.search(message))
+
 
 # Present-tense "who is" questions about current role holders — ALWAYS trigger a
 # live Wikipedia lookup regardless of whether cached data already exists, because
@@ -1021,7 +1028,7 @@ def _live_wiki_context_for_correction(message: str, limit: int = 2, prior_contex
                 title = r.get("title", "Wikipedia")
                 lines.append(f"  Quelle: [{title} – Wikipedia]({r['source_url']})")
             if r.get("image_url"):
-                img_src = _img_src_for_result(r)
+                img_src = _img_src_for_result(r, message)
                 if img_src:
                     lines.append(f"  Bild: ![{r.get('title', '')}]({img_src})")
         return "\n".join(lines)
@@ -1061,7 +1068,7 @@ def _live_wiki_context_for_url(title: str) -> str:
                 t = r.get("title", "Wikipedia")
                 lines.append(f"  Quelle: [{t} – Wikipedia]({r['source_url']})")
             if r.get("image_url"):
-                img_src = _img_src_for_result(r)
+                img_src = _img_src_for_result(r, title)
                 if img_src:
                     lines.append(f"  Bild: ![{r.get('title', '')}]({img_src})")
         return "\n".join(lines)
@@ -1116,7 +1123,7 @@ def _live_wiki_context_proactive(message: str, limit: int = 2) -> str:
                 title = r.get("title", "Wikipedia")
                 lines.append(f"  Quelle: [{title} – Wikipedia]({r['source_url']})")
             if r.get("image_url"):
-                img_src = _img_src_for_result(r)
+                img_src = _img_src_for_result(r, message)
                 if img_src:
                     lines.append(f"  Bild: ![{r.get('title', '')}]({img_src})")
         return "\n".join(lines)
@@ -1176,15 +1183,18 @@ class _ToolCallStreamFilter:
 _IMG_MARKDOWN_RE = re.compile(r'!\[[^\]]*\]\((?:/api/image/|https?://)[^)]+\)')
 
 
-def _img_src_for_result(r: dict) -> str | None:
+def _img_src_for_result(r: dict, query: str = "") -> str | None:
     """Return the best image src for a wiki result dict.
 
-    Tries to fetch-and-cache the image locally (returns /api/image/{id}).
-    Falls back to the original Wikipedia URL when local caching fails so the
-    image always renders for the user.  Returns None when no image is available.
+    Only show a portrait when the queried topic is exactly the article title.
     """
     image_url = r.get("image_url")
     if not image_url:
+        return None
+    topic = _extract_topic(query or r.get("query", ""))
+    topic_terms = re.findall(r"[^\W_]+", topic.casefold(), re.UNICODE)
+    title_terms = re.findall(r"[^\W_]+", r.get("title", "").casefold(), re.UNICODE)
+    if not topic_terms or topic_terms != title_terms:
         return None
     try:
         from db.images import fetch_and_cache_url, link_image  # noqa: PLC0415
@@ -1263,7 +1273,7 @@ def _execute_tool_calls(
                             title = r.get("title", "Wikipedia")
                             lines.append(f"  Quelle: [{title} – Wikipedia]({r['source_url']})")
                         if r.get("image_url"):
-                            img_src = _img_src_for_result(r)
+                            img_src = _img_src_for_result(r, query)
                             if img_src:
                                 lines.append(f"  Bild: ![{r.get('title', '')}]({img_src})")
                     parts.append("\n".join(lines))
@@ -1393,7 +1403,11 @@ def _wiki_context_for_message(message: str, limit: int = 3, min_score: float = 0
             len(results),
             ", ".join(f"{r['title']!r}={r['score']:.3f}" for r in results),
         )
-        relevant = [r for r in results if r["score"] >= min_score]
+        from tools.wikipedia import _title_matches_query  # noqa: PLC0415
+        relevant = [
+            r for r in results
+            if r["score"] >= min_score and _title_matches_query(message, r["title"])
+        ]
         if not relevant:
             logger.debug(
                 "Wiki search: no chunks above threshold %.2f – best score was %.3f (%r).",
@@ -1407,7 +1421,10 @@ def _wiki_context_for_message(message: str, limit: int = 3, min_score: float = 0
             # e.g. "Martin Schindler" even when cosine similarity scores it
             # below threshold.
             from db.wiki import search_wiki_chunks_by_title  # noqa: PLC0415
-            title_hits = search_wiki_chunks_by_title(message, limit=limit)
+            title_hits = [
+                r for r in search_wiki_chunks_by_title(message, limit=limit)
+                if _title_matches_query(message, r["title"])
+            ]
             if title_hits:
                 logger.debug(
                     "Wiki search: title-based fallback found %d chunk(s): %s",
@@ -1476,7 +1493,7 @@ def _wiki_context_for_message(message: str, limit: int = 3, min_score: float = 0
             if not r.get("image_url") or not article_id or article_id in seen_article_ids:
                 continue
             seen_article_ids.add(article_id)
-            img_src = _img_src_for_result(r)
+            img_src = _img_src_for_result(r, message)
             if img_src:
                 lines.append(f"  Bild: ![{r['title']}]({img_src})")
 
@@ -1659,7 +1676,10 @@ async def chat_completion(
         logger.debug("Memory section: empty for user %r.", user_id)
 
     # 2b. Wiki knowledge – vector-search cached Wikipedia chunks for relevant context
-    wiki_section = await asyncio.to_thread(_wiki_context_for_message, last_message)
+    wiki_section = (
+        await asyncio.to_thread(_wiki_context_for_message, last_message)
+        if _is_explicit_topic_question(last_message) else ""
+    )
     if wiki_section:
         logger.debug("Wiki section injected into prompt (%d chars).", len(wiki_section))
     else:
@@ -1725,6 +1745,8 @@ async def chat_completion(
             logger.info("Live wiki section (Update) injected (%d chars).", len(live_wiki_section))
         else:
             logger.info("Live wiki lookup (Update) returned no results.")
+    elif intent_str == "wiki" and not _is_explicit_topic_question(last_message):
+        logger.info("Skipping Wikipedia lookup for non-question message classified as wiki.")
     elif intent_str == "wiki":
         # Router explicitly recognised a wiki intent.
         # Prefer entities.topic extracted by the router as the lookup query –
@@ -1811,7 +1833,7 @@ async def chat_completion(
         else:
             _effective_query = last_message
 
-        if bool(_TOPIC_QUESTION_RE.search(_effective_query)):
+        if _is_explicit_topic_question(_effective_query):
             # Any topical question → always fetch fresh Wikipedia data.
             # We never rely solely on cached chunks or the LLM's training data;
             # the answer might have changed since either was written.
@@ -1826,18 +1848,6 @@ async def chat_completion(
                 logger.info("Proactive wiki section injected (%d chars).", len(live_wiki_section))
             else:
                 logger.info("Proactive live wiki lookup returned no results.")
-        elif _prior_user_messages and _extract_topic(_effective_query):
-            # Short follow-up with no explicit question pattern – still worth
-            # trying a live lookup with the extended query.
-            _topic = _extract_topic(_effective_query)
-            logger.info("Follow-up – proactive live lookup for topic %r.", _topic)
-            live_wiki_section = await asyncio.get_running_loop().run_in_executor(
-                None, _live_wiki_context_proactive, last_message
-            )
-            if live_wiki_section:
-                logger.info("Follow-up wiki section injected (%d chars).", len(live_wiki_section))
-            else:
-                logger.info("Follow-up live wiki lookup returned no results.")
 
     # 2d. Proactive web search for news / sports / web_search intents
     #
@@ -1972,7 +1982,9 @@ async def chat_completion(
             "3. Für aktuelle Infos (Nachrichten, Sport, Preise, neue Releases, Echtzeit-Daten) → [WEB_SEARCH: ...] oder [NEWS_SEARCH: ...]\n"
             "4. Erfinde NIEMALS Suchergebnisse oder tue so, als hättest du im Internet gesucht.\n"
             "5. Wenn du dir bei Fakten unsicher bist, nutze ein Werkzeug BEVOR du antwortest.\n"
-            "6. Bei Fragen über Personen (Wer ist X?, Was macht X?) → [WIKI_SEARCH: Name].\n"
+            "6. Bei ausdrücklichen enzyklopädischen Fragen über öffentliche Personen → [WIKI_SEARCH: Name]. "
+            "Bei bloßen Namen, Gesprächsfragmenten und Aussagen über Bekannte keine Wikipedia-Suche; "
+            "verwechsle private Bekannte nicht mit gleichnamigen Prominenten.\n"
             "7. Wenn du Informationen aus Tools verwendest, zitiere die Quelle mit einem Markdown-Link.\n"
             "8. ANTWORTE IMMER IN DER SPRACHE, IN DER DER BENUTZER SCHREIBT. "
             "Deutsch → Deutsch, Englisch → Englisch, andere Sprache → dieselbe Sprache.\n"

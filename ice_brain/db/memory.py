@@ -125,6 +125,7 @@ PRONOUN RESOLUTION:
 CORRECTIONS:
 - "nicht nur X, sondern Y" / "eigentlich Y, nicht X" / "sie ist nicht X, sie ist Y" → use Y as the correct value.
   Extract the corrected type for that person, discard the wrong label.
+- If the latest user message explicitly corrects a quantity from earlier conversation (e.g. "ich habe mich vertan, sie hat vier Brüder" after "drei Brüder"), extract the latest value for the same person and fact; never keep the earlier value as a second active fact.
 
 RELATION FACTS – NAME IN CONTENT:
 - Content of relation facts MUST include the person's name.

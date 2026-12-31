@@ -156,6 +156,13 @@ Das Modul `tools/wikipedia.py` fragt die deutsche Wikipedia REST API ab und spei
 - `wiki_summary(title)` – Einzelartikel
 - `wiki_refresh(title)` – Cache-Eintrag invalidieren und neu laden
 
+Bei normalen Nachrichten werden automatische Recherchen nur für erkennbare
+Fragen gestartet; direkte Wikipedia-Links und ausdrückliche Aktualisierungs-
+oder Korrekturhinweise werden weiterhin berücksichtigt. Suchtreffer werden
+verworfen, wenn der Artikeltitel nicht zu den Begriffen der Anfrage passt.
+Porträts erscheinen nur, wenn der Titel exakt dem erfragten Thema entspricht;
+bloße Namen und Gesprächsfragmente lösen keine blinde Bildsuche aus.
+
 Die `keywords`-Spalte in `wiki_cache` enthält lesbare Stichpunkte (z. B. "Espresso, Kaffee, Zubereitung, Crema"), damit Einträge manuell in der DB gefunden und bei Bedarf gelöscht werden können.
 
 ### Enrichment-Loop (Background)

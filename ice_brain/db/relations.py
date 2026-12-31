@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import difflib
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
@@ -63,11 +64,16 @@ _TTL_MAP: dict[str, int] = {
 }
 
 _MAX_SIMILARITY_SEARCH_ROWS = 50
-_MIN_WORD_LENGTH_FOR_SIMILARITY = 4
-_SIMILARITY_STOP_WORDS: frozenset[str] = frozenset({
-    "möchte", "mag", "will", "muss", "kann", "soll",
-    "hat", "hatte", "ist", "war", "sind", "waren",
-    "likes", "loves", "hates", "wants", "has", "is", "was",
+_FACT_STOP_WORDS: frozenset[str] = frozenset({
+    "möchte", "mag", "will", "muss", "kann", "soll", "hat", "hatte",
+    "haben", "ist", "war", "sind", "waren", "the", "likes", "loves",
+    "hates", "wants", "has", "have", "is", "was", "are", "were",
+})
+_NUMBER_WORDS: frozenset[str] = frozenset({
+    "null", "ein", "eine", "eins", "zwei", "zwo", "drei", "vier",
+    "fünf", "sechs", "sieben", "acht", "neun", "zehn", "elf", "zwölf",
+    "one", "two", "three", "four", "five", "six", "seven", "eight",
+    "nine", "ten", "eleven", "twelve",
 })
 
 
@@ -262,36 +268,49 @@ def _compute_expires_at(ttl_str: str | None) -> datetime | None:
 
 
 def _find_similar_relation_fact(cursor, relation_id: int, category: str, content: str) -> int | None:
-    """Return id of an existing similar relation_memory row, or None."""
+    """Return the closest existing fact, ignoring names and changed quantities."""
     cursor.execute(
-        "SELECT id, content FROM relation_memory "
-        "WHERE relation_id = %s AND category = %s "
-        "AND (expires_at IS NULL OR expires_at > NOW()) "
-        "LIMIT %s",
+        "SELECT rm.id, rm.content, r.name FROM relation_memory rm "
+        "JOIN relations r ON r.id = rm.relation_id "
+        "WHERE rm.relation_id = %s "
+        "AND (rm.expires_at IS NULL OR rm.expires_at > NOW()) "
+        "ORDER BY (rm.category = %s) DESC, rm.updated_at DESC LIMIT %s",
         (relation_id, category, _MAX_SIMILARITY_SEARCH_ROWS),
     )
     rows = cursor.fetchall()
     if not rows:
         return None
 
-    words = [
-        w.lower()
-        for w in content.split()
-        if len(w) >= _MIN_WORD_LENGTH_FOR_SIMILARITY
-        and w.lower().rstrip(",.;:!?") not in _SIMILARITY_STOP_WORDS
-    ]
-    content_lower = content.lower()
+    def fact_tokens(text: str, relation_name: str) -> tuple[str, ...]:
+        name_tokens = {token.lower() for token in re.findall(r"[^\W_]+", relation_name, re.UNICODE)}
+        tokens = []
+        for token in re.findall(r"[^\W_]+|\d+", text.lower(), re.UNICODE):
+            if token in name_tokens or token in _FACT_STOP_WORDS:
+                continue
+            if token.isdigit() or token in _NUMBER_WORDS:
+                tokens.append("<number>")
+            elif len(token) > 1:
+                tokens.append(token)
+        return tuple(tokens)
 
-    for row_id, row_content in rows:
-        row_lower = row_content.lower()
-        if words:
-            for word in words[:2]:
-                if word in row_lower:
-                    return row_id
-        ratio = difflib.SequenceMatcher(None, content_lower, row_lower).ratio()
-        if ratio >= 0.75:
-            return row_id
-    return None
+    new_name = rows[0][2]
+    new_tokens = fact_tokens(content, new_name)
+    if not new_tokens:
+        return None
+
+    best_id: int | None = None
+    best_score = 0.0
+    for row_id, row_content, relation_name in rows:
+        old_tokens = fact_tokens(row_content, relation_name)
+        if not old_tokens:
+            continue
+        old_set, new_set = set(old_tokens), set(new_tokens)
+        overlap = len(old_set & new_set) / len(old_set | new_set)
+        sequence = difflib.SequenceMatcher(None, old_tokens, new_tokens).ratio()
+        score = max(overlap, sequence)
+        if score >= 0.8 and score > best_score:
+            best_id, best_score = row_id, score
+    return best_id
 
 
 def upsert_relation_fact(relation_id: int, fact: dict) -> None:
@@ -340,18 +359,18 @@ def upsert_relation_fact(relation_id: int, fact: dict) -> None:
             if existing_id is not None:
                 if embedding_text:
                     cursor.execute(
-                        "UPDATE relation_memory SET content = %s, importance = %s, "
+                        "UPDATE relation_memory SET content = %s, category = %s, importance = %s, "
                         "temporal = %s, updated_at = NOW(), expires_at = %s, "
                         "embedding = VEC_FromText(%s) "
                         "WHERE id = %s",
-                        (content, importance, temporal, expires_at, embedding_text, existing_id),
+                        (content, category, importance, temporal, expires_at, embedding_text, existing_id),
                     )
                 else:
                     cursor.execute(
-                        "UPDATE relation_memory SET content = %s, importance = %s, "
+                        "UPDATE relation_memory SET content = %s, category = %s, importance = %s, "
                         "temporal = %s, updated_at = NOW(), expires_at = %s "
                         "WHERE id = %s",
-                        (content, importance, temporal, expires_at, existing_id),
+                        (content, category, importance, temporal, expires_at, existing_id),
                     )
                 logger.debug("relation_memory updated (id=%d): %s", existing_id, content)
             else:

@@ -173,11 +173,25 @@ def _api_search(query: str, limit: int = 3) -> list[dict]:
     results = []
     for hit in data.get("query", {}).get("search", []):
         title = hit.get("title", "")
+        if not _title_matches_query(query, title):
+            logger.info("Ignoring weak Wikipedia search match %r for query %r.", title, query)
+            continue
         summary_data = _api_summary(title)
         if summary_data:
             full_text = _api_full_text(title)
             results.append(_normalise_summary(summary_data, query, full_text))
     return results
+
+
+def _title_matches_query(query: str, title: str) -> bool:
+    """Require every article-title term to be present in the user's query."""
+    query_terms = set(re.findall(
+        r"[^\W_]+", _transliterate_umlauts(query).casefold(), re.UNICODE
+    ))
+    title_terms = set(re.findall(
+        r"[^\W_]+", _transliterate_umlauts(title).casefold(), re.UNICODE
+    ))
+    return bool(title_terms and title_terms <= query_terms)
 
 
 def _normalise_summary(data: dict, query: str = "", full_text: str = "") -> dict:
