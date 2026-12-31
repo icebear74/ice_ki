@@ -9,6 +9,13 @@ from db import memory
 
 
 class MemoryExtractionTests(unittest.TestCase):
+    def test_pure_knowledge_question_does_not_create_user_preferences(self):
+        manager = Mock()
+        with patch.object(memory, "_upsert_fact") as upsert:
+            memory.extract_memories_sync("alice", "kennst du die PDC?", manager)
+        manager.chat_completion.assert_not_called()
+        upsert.assert_not_called()
+
     def test_cpu_retries_bad_mood_and_retains_explicit_favorites(self):
         manager = Mock(compact_memory_extraction=True)
         manager.is_ready.return_value = True

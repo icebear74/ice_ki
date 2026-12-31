@@ -212,6 +212,7 @@ CREATE TABLE IF NOT EXISTS review_jobs (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     user_id VARCHAR(64) NOT NULL,
     days SMALLINT NOT NULL,
+    model_name VARCHAR(16) NOT NULL DEFAULT 'cpu',
     cutoff DATETIME NOT NULL,
     end_at DATETIME NOT NULL,
     status ENUM('queued', 'running', 'completed', 'applied', 'failed') NOT NULL DEFAULT 'queued',

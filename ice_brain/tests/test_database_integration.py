@@ -45,7 +45,7 @@ class FakeModel(BaseHTTPRequestHandler):
             return
         if "intent classifier" in system:
             question = data["messages"][-1]["content"]
-            intent = "web_search" if "aktuell" in question else "general"
+            intent = "web_search" if "aktuell" in question or "kennst du die pdc" in question.lower() else "general"
             content = json.dumps({"intent": intent, "confidence": 0.99, "entities": {"topic": "Test"}})
         elif "memory extraction assistant" in system:
             content = json.dumps({"facts": [{"subject": "user", "category": "preference", "content": "Mag grünen Tee"}]})
@@ -262,7 +262,7 @@ class DatabaseIntegrationTests(unittest.TestCase):
             memory_id = cursor.lastrowid
             cursor.execute(
                 "INSERT INTO user_memory (user_id, category, content, temporal, expires_at) VALUES "
-                "('reviewer', 'activity', 'Trinkt gerade Espresso', 'current', DATE_ADD(NOW(), INTERVAL 1 DAY))"
+                "('reviewer', 'activity', 'Trinkt gerade Espresso', 'current', DATE_SUB(NOW(), INTERVAL 1 DAY))"
             )
             espresso_id = cursor.lastrowid
             cursor.execute(
@@ -301,8 +301,9 @@ class DatabaseIntegrationTests(unittest.TestCase):
             {"action": "unlink", "reason": "Nicht zum Hobby passend"},
             [{"content": "Mag Achterbahnen", "category": "hobby", "evidence": "ich mag Achterbahnen"}],
         ]
-        with patch("workers.review._json_response", side_effect=outputs):
+        with patch("workers.review._json_response", side_effect=outputs) as review_response:
             self.assertTrue(run_next_review(manager))
+        self.assertIn("Ablaufdatum:", review_response.call_args_list[1].args[1])
         payload["messages"] = [{"role": "user", "content": "Analyse Status"}]
         preview = self.client.post("/v1/chat/completions", json=payload).json()["choices"][0]["message"]["content"]
         self.assertIn("Mag Kräutertee", preview)
@@ -365,6 +366,57 @@ class DatabaseIntegrationTests(unittest.TestCase):
             cursor.execute("SELECT category, temporal, expires_at FROM user_memory WHERE id = %s", (espresso_id,))
             self.assertEqual(cursor.fetchone(), ("experience", "permanent", None))
             cursor.close()
+
+    def test_review_can_use_the_main_model_on_request(self):
+        from db.connection import get_connection
+        from db.review import create_review, get_review
+        from workers.review import run_next_review
+
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO conversation_log (user_id, role, content) "
+                "VALUES ('main-reviewer', 'user', 'Ich fahre gerne Achterbahn')"
+            )
+            conn.commit()
+            cursor.close()
+        job_id = create_review("main-reviewer", 2, "main")
+        cpu_manager = types.SimpleNamespace(is_ready=lambda role: True)
+        main_manager = types.SimpleNamespace(is_ready=lambda role: True)
+        with patch("workers.review._json_response", return_value=[]) as response:
+            self.assertTrue(run_next_review(cpu_manager, main_manager))
+        self.assertIs(response.call_args.args[0], main_manager)
+        job = get_review("main-reviewer", job_id)
+        self.assertEqual((job[2], job[5]), ("completed", "main"))
+
+    def test_main_model_review_command_does_not_require_cpu_model(self):
+        admin = self.client.post("/auth/login", json={
+            "username": "admin", "password": "adminpw8",
+        }).json()["token"]
+        with patch.dict(os.environ, {"ICE_CPU_MODEL": ""}), \
+             patch.object(server.llm_manager, "is_ready", return_value=True), \
+             patch("db.review.create_review", return_value=91) as create_review:
+            response = self.client.post("/v1/chat/completions", json={
+                "session_token": admin,
+                "messages": [{"role": "user", "content": "analysiere die letzten 2 Tage mit Hauptmodell neu"}],
+            })
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn("Hauptmodell", response.json()["choices"][0]["message"]["content"])
+        create_review.assert_called_once_with("admin", 2, "main")
+
+    def test_general_pdc_question_does_not_start_a_live_search(self):
+        admin = self.client.post("/auth/login", json={
+            "username": "admin", "password": "adminpw8",
+        }).json()["token"]
+        with patch.object(server, "_web_search_context") as web_search, \
+             patch.object(server, "_live_wiki_context_proactive") as wiki_search:
+            response = self.client.post("/v1/chat/completions", json={
+                "session_token": admin,
+                "messages": [{"role": "user", "content": "kennst du die PDC?"}],
+            })
+        self.assertEqual(response.status_code, 200, response.text)
+        web_search.assert_not_called()
+        wiki_search.assert_not_called()
 
     def test_time_and_permanent_locations_in_unrelated_chat(self):
         from db.connection import get_connection

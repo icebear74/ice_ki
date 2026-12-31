@@ -61,6 +61,11 @@ _VALID_CATEGORIES = set(_CATEGORY_TTL.keys())
 _MAX_MEMORIES_FOR_PROMPT = 20       # memories injected into system prompt
 _MAX_SIMILARITY_SEARCH_ROWS = 50    # rows scanned for deduplication per category
 _MIN_MESSAGE_LENGTH = 4             # messages shorter than this are not extracted
+_GENERAL_KNOWLEDGE_QUESTION_RE = re.compile(
+    r"^\s*(?:kennst\s+du|wei(?:ß|ss)t\s+du|was\s+wei(?:ß|ss)t\s+du\s+über|"
+    r"was\s+ist|wer\s+ist|erzähl\s+mir\s+über)\b",
+    re.IGNORECASE,
+)
 
 _TTL_MAP: dict[str, int] = {
     "1h": 1,
@@ -777,6 +782,13 @@ def extract_memories_sync(
 
     # Skip trivially short messages
     if len(user_message.strip()) < _MIN_MESSAGE_LENGTH:
+        return
+
+    if (
+        _GENERAL_KNOWLEDGE_QUESTION_RE.search(user_message)
+        and not re.search(r"\b(?:ich|mein(?:e|en|em|er)?)\b", user_message, re.IGNORECASE)
+    ):
+        logger.info("Memory extraction skipped for general knowledge question without user disclosure.")
         return
 
     try:

@@ -42,16 +42,21 @@ def _validated_response(manager, prompt: str, valid, error: str):
             result = None
         if valid(result):
             return result
-        logger.warning("Review CPU response invalid (attempt %d): %s", attempt + 1, error)
+        logger.warning("Review model response invalid (attempt %d): %s", attempt + 1, error)
     raise ValueError(error)
 
 
-def _claim():
+def _claim(available_models: tuple[str, ...]):
+    if not available_models:
+        return None
     with get_connection() as conn:
         cursor = conn.cursor()
+        placeholders = ", ".join(["%s"] * len(available_models))
         cursor.execute(
-            "SELECT id, user_id, cutoff, end_at FROM review_jobs "
-            "WHERE status = 'queued' ORDER BY id LIMIT 1 FOR UPDATE"
+            "SELECT id, user_id, cutoff, end_at, model_name FROM review_jobs "
+            f"WHERE status = 'queued' AND model_name IN ({placeholders}) "
+            "ORDER BY id LIMIT 1 FOR UPDATE",
+            available_models,
         )
         job = cursor.fetchone()
         if job:
@@ -71,9 +76,9 @@ def _load_inputs(user_id: str, cutoff, end_at):
         )
         messages = [row[0] for row in cursor.fetchall()]
         cursor.execute(
-            "SELECT 'user_memory', id, content, updated_at, category, temporal FROM user_memory "
+            "SELECT 'user_memory', id, content, updated_at, category, temporal, expires_at FROM user_memory "
             "WHERE user_id = %s AND is_core = FALSE AND category != 'timezone' AND updated_at >= %s AND updated_at <= %s "
-            "UNION ALL SELECT 'relation_memory', rm.id, rm.content, rm.updated_at, rm.category, rm.temporal "
+            "UNION ALL SELECT 'relation_memory', rm.id, rm.content, rm.updated_at, rm.category, rm.temporal, rm.expires_at "
             "FROM relation_memory rm JOIN relations r ON r.id = rm.relation_id "
             "WHERE r.user_id = %s AND rm.updated_at >= %s AND rm.updated_at <= %s ORDER BY 1, 2 LIMIT %s",
             (user_id, cutoff, end_at, user_id, cutoff, end_at, MAX_MEMORIES + 1),
@@ -104,18 +109,26 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
     if len(context) > MAX_TEXT * 2:
         raise ValueError("Die Gesprächsdaten sind für einen Durchlauf zu lang.")
     existing = json.dumps([
-        {"content": row[2], "category": row[4], "temporal": row[5]}
+        {
+            "content": row[2], "category": row[4], "temporal": row[5],
+            "expires_at": str(row[6]) if len(row) > 6 and row[6] else None,
+        }
         for row in memories
     ], ensure_ascii=False)
     if len(existing) > MAX_TEXT:
         raise ValueError("Die Erinnerungen sind für einen Durchlauf zu lang.")
     output = []
-    for source, memory_id, content, updated_at, category, temporal in memories:
+    for row in memories:
+        source, memory_id, content, updated_at, category, temporal = row[:6]
+        expires_at = row[6] if len(row) > 6 else None
         result = _validated_response(
             manager,
             "Prüfe diese gespeicherte Erinnerung ausschließlich anhand der Nutzernachrichten. "
             "Nur bei eindeutigen Belegen schlage delete oder replace vor; sonst keep. "
             "Niemals aus dem Kontext Tatsachen erfinden. "
+            "Eine bloße Erwähnung eines Themas oder eine Frage wie 'Kennst du die PDC?' "
+            "belegt nicht, dass der Benutzer das Thema mag, besitzt oder ausübt. "
+            "Wenn eine Erinnerung nur so einer Frage zugeordnet ist, schlage delete vor. "
             "Gib nur JSON zurück: {\"action\":\"keep|delete|replace\","
             "\"proposed\":\"neuer vollständiger Fakt oder leer\","
             "\"category\":\"hobby|preference|experience oder leer\","
@@ -130,10 +143,11 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
             "Damit wird diese Erinnerung nach Bestätigung dauerhaft gespeichert. "
             f"\nErinnerung: {json.dumps(content, ensure_ascii=False)}"
             f"\nBisherige Kategorie: {category}; zeitlich: {temporal}."
+            f"\nAblaufdatum: {expires_at or 'keines'}."
             f"\nWeitere Erinnerungen: {existing}\nNutzernachrichten: {context}",
             lambda value: isinstance(value, dict) and isinstance(value.get("action"), str)
             and value["action"] in {"keep", "delete", "replace"},
-            "Das CPU-Modell hat eine ungültige Analyse geliefert.",
+            "Das ausgewählte Modell hat eine ungültige Analyse geliefert.",
         )
         action = result["action"]
         if action == "keep":
@@ -212,7 +226,7 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
             f"\nVorgeschlagene Änderungen: {json.dumps([row[5] for row in output if row[1] in {'add', 'replace'}], ensure_ascii=False)}"
             "\nNutzernachricht: " + json.dumps(message, ensure_ascii=False),
             lambda value: isinstance(value, list),
-            "Das CPU-Modell hat eine ungültige Extraktion geliefert.",
+            "Das ausgewählte Modell hat eine ungültige Extraktion geliefert.",
         )
         for item in result[:3]:
             if not isinstance(item, dict):
@@ -244,17 +258,21 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
     return output
 
 
-def run_next_review(manager) -> bool:
-    if not manager.is_ready("main"):
-        return False
-    job = _claim()
+def run_next_review(manager, main_manager=None) -> bool:
+    available_models = []
+    if manager is not main_manager and manager.is_ready("main"):
+        available_models.append("cpu")
+    if main_manager is not None and main_manager.is_ready("main"):
+        available_models.append("main")
+    job = _claim(tuple(available_models))
     if not job:
         return False
-    job_id, user_id, cutoff, end_at = job
+    job_id, user_id, cutoff, end_at, model_name = job
+    selected_manager = main_manager if model_name == "main" else manager
     try:
         messages, memories, links = _load_inputs(user_id, cutoff, end_at)
         warnings = []
-        candidates = _proposals(manager, messages, memories, links, warnings)
+        candidates = _proposals(selected_manager, messages, memories, links, warnings)
         with get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("DELETE FROM review_candidates WHERE job_id = %s", (job_id,))
@@ -281,10 +299,10 @@ def run_next_review(manager) -> bool:
     return True
 
 
-async def review_loop(manager) -> None:
+async def review_loop(manager, main_manager=None) -> None:
     while True:
         try:
-            await asyncio.to_thread(run_next_review, manager)
+            await asyncio.to_thread(run_next_review, manager, main_manager)
         except Exception:
             logger.exception("Review worker failed")
         await asyncio.sleep(20)

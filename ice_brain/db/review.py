@@ -3,15 +3,17 @@
 from db.connection import get_connection
 
 
-def create_review(user_id: str, days: int) -> int:
+def create_review(user_id: str, days: int, model_name: str = "cpu") -> int:
     if not 1 <= days <= 30:
         raise ValueError("Der Zeitraum muss zwischen 1 und 30 Tagen liegen.")
+    if model_name not in {"cpu", "main"}:
+        raise ValueError("Unbekanntes Modell für die Neuanalyse.")
     with get_connection() as conn:
         cursor = conn.cursor()
         cursor.execute(
-            "INSERT INTO review_jobs (user_id, days, cutoff, end_at) "
-            "VALUES (%s, %s, DATE_SUB(NOW(), INTERVAL %s DAY), NOW())",
-            (user_id, days, days),
+            "INSERT INTO review_jobs (user_id, days, model_name, cutoff, end_at) "
+            "VALUES (%s, %s, %s, DATE_SUB(NOW(), INTERVAL %s DAY), NOW())",
+            (user_id, days, model_name, days),
         )
         result = cursor.lastrowid
         conn.commit()
@@ -23,7 +25,7 @@ def get_review(user_id: str, job_id: int | None = None) -> tuple | None:
     with get_connection() as conn:
         cursor = conn.cursor()
         query = (
-            "SELECT id, days, status, checked_count, error FROM review_jobs "
+            "SELECT id, days, status, checked_count, error, model_name FROM review_jobs "
             "WHERE user_id = %s "
         )
         params = (user_id,)

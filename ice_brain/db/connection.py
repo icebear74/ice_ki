@@ -196,6 +196,11 @@ _EXTRA_COLUMNS: list[tuple[str, str, str]] = [
         "image_url",
         "VARCHAR(1024) NULL COMMENT 'Original-Bild-URL vom Wikipedia-Thumbnail'",
     ),
+    (
+        "review_jobs",
+        "model_name",
+        "VARCHAR(16) NOT NULL DEFAULT 'cpu'",
+    ),
 ]
 
 

@@ -430,10 +430,9 @@ async def startup() -> None:
         await asyncio.to_thread(requeue_interrupted_reviews)
         asyncio.ensure_future(enrichment_loop(background_llm_manager))
         asyncio.ensure_future(research_loop(background_llm_manager))
-        if cpu_model:
-            asyncio.ensure_future(review_loop(background_llm_manager))
-        else:
-            logger.warning("Review worker disabled: ICE_CPU_MODEL is not configured.")
+        asyncio.ensure_future(review_loop(background_llm_manager, llm_manager))
+        if not cpu_model:
+            logger.info("CPU review model unavailable; reviews can still use the main model.")
         logger.info("Enrichment background loop registered.")
     except Exception as exc:  # noqa: BLE001
         logger.warning("Could not start enrichment loop: %s", exc)
@@ -736,6 +735,9 @@ _ANTI_HALLUCINATION_NOTE = (
     "\n- Wenn du etwas nicht weißt, sage es ehrlich. Halluziniere keine Fakten."
     "\n- Die Erinnerungsextraktion läuft erst nach deiner Antwort im Hintergrund."
     " Behaupte nicht, eine neue Information gespeichert zu haben; du erhältst keine Speicherbestätigung."
+    "\n- Du darfst dein Trainingswissen zuerst verwenden. Suche NICHT vorsorglich bei jeder Sachfrage."
+    " Suche nur, wenn der Benutzer ausdrücklich aktuelle oder überprüfte Fakten verlangt oder du selbst"
+    " bei einer konkreten Tatsachenfrage unsicher bist. Sage bei Unsicherheit offen, was du nicht weißt."
     "\n- Nutze [WIKI_SEARCH: ...] wenn du Fakten nachschlagen musst."
     "\n- Wenn du Wikipedia-Daten erhältst, nutze NUR diese als Faktenquelle."
     "\n- LEBENSTATUS: Falls Wikipedia-Daten ein Sterbedatum oder einen Tod für eine Person enthalten,"
@@ -965,6 +967,21 @@ def _extract_topic(message: str) -> str:
     if not meaningful:
         return ""
     return " ".join(meaningful[:4])
+
+
+_CURRENT_WEB_QUERY_RE = re.compile(
+    r"\b(?:aktuell(?:e|en|er|es)?|heute|gestern|jetzt|live|preis(?:e)?|kostet|kosten|kurs|"
+    r"version|release|veröffentlicht|neueste?n?|nachrichten|ergebnis(?:se)?|spielplan|"
+    r"such(?:e|en)?|recherchier(?:e|en)?)\b",
+    re.IGNORECASE,
+)
+
+
+def _needs_proactive_web_search(intent: str, message: str) -> bool:
+    """Avoid network searches for general questions misclassified as web search."""
+    return intent in {"news", "sports"} or (
+        intent == "web_search" and bool(_CURRENT_WEB_QUERY_RE.search(message))
+    )
 
 
 # Patterns that suggest the user is asking about a specific topic
@@ -1606,7 +1623,8 @@ async def chat_completion(
     last_message = request.messages[-1].content if request.messages else ""
 
     review_request = re.fullmatch(
-        r"\s*analysier(?:e)?\s+die\s+letzten\s+(\d+|ein(?:en)?|zwei|drei|vier|fünf|sieben)\s+tage?\s+neu\s*[.!]?\s*",
+        r"\s*analysier(?:e)?\s+die\s+letzten\s+(\d+|ein(?:en)?|zwei|drei|vier|fünf|sieben)\s+tage?"
+        r"(?:\s+mit\s+(?:dem\s+)?(hauptmodell|cpu(?:-modell)?))?\s+neu\s*[.!]?\s*",
         last_message, re.IGNORECASE,
     )
     review_status = re.fullmatch(r"\s*analyse\s+status(?:\s+(\d+))?\s*[.!?]?\s*", last_message, re.IGNORECASE)
@@ -1617,14 +1635,20 @@ async def chat_completion(
         from db.review import apply_review, create_review, get_review  # noqa: PLC0415
         try:
             if review_request:
-                if not os.environ.get("ICE_CPU_MODEL", "").strip():
-                    return JSONResponse(status_code=503, content={"error": "Die Neuanalyse benötigt ein konfiguriertes CPU-Modell (ICE_CPU_MODEL)."})
                 token = review_request.group(1).lower()
                 words = {"ein": 1, "einen": 1, "zwei": 2, "drei": 3, "vier": 4, "fünf": 5, "sieben": 7}
                 days = int(token) if token.isdigit() else words[token]
-                review_id = await asyncio.to_thread(create_review, authed_user_id, days)
+                requested_model = (review_request.group(2) or "cpu").lower()
+                model_name = "main" if requested_model == "hauptmodell" else "cpu"
+                if model_name == "cpu" and not os.environ.get("ICE_CPU_MODEL", "").strip():
+                    return JSONResponse(status_code=503, content={"error": "Für die CPU-Neuanalyse muss ICE_CPU_MODEL konfiguriert sein. Alternativ: 'analysiere die letzten 2 Tage mit Hauptmodell neu'."})
+                selected_manager = llm_manager if model_name == "main" else background_llm_manager
+                if not selected_manager.is_ready("main"):
+                    return JSONResponse(status_code=503, content={"error": "Das ausgewählte Modell ist momentan nicht verfügbar."})
+                review_id = await asyncio.to_thread(create_review, authed_user_id, days, model_name)
                 reply = (
                     f"Neuanalyse #{review_id} der letzten {days} Tage ist vorgemerkt. "
+                    f"Modell: {'Hauptmodell' if model_name == 'main' else 'CPU-Modell'}. "
                     f"Mit `Analyse Status {review_id}` zeige ich die Vorschläge. "
                     "Es wird nichts ohne Bestätigung geändert; Gespräche bleiben erhalten."
                 )
@@ -1638,9 +1662,10 @@ async def chat_completion(
                 if review is None:
                     reply = "Keine passende Neuanalyse gefunden."
                 else:
-                    review_id, days, status, checked, error, proposals = review
+                    review_id, days, status, checked, error, model_name, proposals = review
                     labels = {"queued": "wartet", "running": "läuft", "completed": "fertig", "applied": "angewendet", "failed": "fehlgeschlagen"}
-                    reply = f"**Analyse #{review_id}:** {labels.get(status, status)}, Zeitraum {days} Tage, {checked} Erinnerungen geprüft."
+                    model_label = "Hauptmodell" if model_name == "main" else "CPU-Modell"
+                    reply = f"**Analyse #{review_id}:** {labels.get(status, status)}, Zeitraum {days} Tage, Modell: {model_label}, {checked} Erinnerungen geprüft."
                     if error:
                         reply += f"\n{'Hinweis' if status == 'completed' else 'Fehler'}: {error}"
                     if status == "completed":
@@ -1733,7 +1758,7 @@ async def chat_completion(
             "  `informiere dich über <Thema>` – kleine Wikipedia-Recherche starten",
             "  `informiere dich umfassend über <Thema>` – größere Recherche starten",
             "  `Statistik` – eigene Erinnerungen und Rechercheaufträge anzeigen",
-            "  `analysiere die letzten 2 Tage neu` – Erinnerungen prüfen und Vorschläge erstellen",
+            "  `analysiere die letzten 2 Tage neu` – CPU-Neuanalyse; optional `mit Hauptmodell`",
             "  `Analyse Status` – Vorschläge anzeigen; `Analyse anwenden <ID>` – alle bestätigen",
         ]
         if is_admin:
@@ -1857,7 +1882,6 @@ async def chat_completion(
     live_wiki_section = ""
     _correction_live = False  # True when live section came from a correction/URL signal
     # Initialised here so _sse_gen closure can always reference them regardless of intent.
-    _wiki_lookup_query: str = ""
     # Background web-search task: started when wiki returns nothing (typo fallback).
     # Runs concurrently with LLM generation; result is appended after the response.
     _bg_web_task: "asyncio.Task[str] | None" = None
@@ -1924,8 +1948,6 @@ async def chat_completion(
         # _extract_topic() which strips question filler words ("was weißt du über",
         # "wie funktioniert", etc.) and returns only the searched entity in original
         # word order.
-        wiki_topic = _entity_query or _extract_topic(last_message) or last_message
-        _wiki_lookup_query = _entity_query or _extract_topic(last_message) or last_message
         # If the standard local search (min_score=0.55) returned nothing, retry
         # with a softer threshold (0.40).  Use the router entity when available,
         # otherwise the extracted topic — the router has already confirmed the intent
@@ -1938,44 +1960,7 @@ async def chat_completion(
                     "Wiki intent: local cache hit for %r (threshold=0.40, %d chars).",
                     _retry_query, len(wiki_section),
                 )
-        # Live lookup gate: only fetch from Wikipedia when
-        #   a) no local chunks exist, OR
-        #   b) the cached article is stale (> 14 days).
-        # Correction signals are handled earlier (before this branch) and always
-        # trigger a live lookup regardless of cache age.
-        _needs_live_lookup = True
-        if wiki_section:
-            try:
-                from tools.wikipedia import wiki_topic_is_stale  # noqa: PLC0415
-                _needs_live_lookup = wiki_topic_is_stale(wiki_topic, max_age_days=14)
-                if not _needs_live_lookup:
-                    logger.info(
-                        "Wiki intent: local cache is fresh (< 14 days) for %r – skipping live lookup.",
-                        wiki_topic,
-                    )
-            except Exception as _exc_stale:  # noqa: BLE001
-                logger.debug("wiki_topic_is_stale check failed (%s) – assuming stale.", _exc_stale)
-        if _needs_live_lookup:
-            logger.info("Wiki intent detected – performing live lookup for topic %r.", wiki_topic)
-            live_wiki_section = await asyncio.get_running_loop().run_in_executor(
-                None, _live_wiki_context_proactive, _wiki_lookup_query
-            )
-            if live_wiki_section:
-                logger.info("Live wiki section injected for wiki intent (%d chars).", len(live_wiki_section))
-            else:
-                logger.info("Proactive live wiki lookup (wiki intent) returned no results.")
-        # If we still have no wiki data at all (local + live), the user's query
-        # may contain a typo that the Wikipedia search engine couldn't handle.
-        # Start a background DuckDuckGo web search in parallel with the LLM so
-        # we can append the result after the response without adding latency.
-        if not wiki_section and not live_wiki_section:
-            logger.info(
-                "Wiki intent: no wiki data found – starting background web search for %r (typo fallback).",
-                _wiki_lookup_query,
-            )
-            _bg_web_task = asyncio.create_task(
-                asyncio.to_thread(_web_search_context, _wiki_lookup_query)
-            )
+        logger.info("Wiki intent detected; live lookup deferred until the main model requests it.")
     else:
         # Build the effective query: if the current message is very short (likely a
         # follow-up or clarification), extend it with the last user turn from the
@@ -1993,20 +1978,7 @@ async def chat_completion(
             _effective_query = last_message
 
         if _is_explicit_topic_question(_effective_query):
-            # Any topical question → always fetch fresh Wikipedia data.
-            # We never rely solely on cached chunks or the LLM's training data;
-            # the answer might have changed since either was written.
-            # NOTE: Use last_message (not _effective_query) for the actual lookup
-            # so that an unrelated prior turn (e.g. weather question) doesn't
-            # pollute the Wikipedia search and cause wrong article results.
-            logger.info("Topical question detected – proactive live lookup.")
-            live_wiki_section = await asyncio.get_running_loop().run_in_executor(
-                None, _live_wiki_context_proactive, last_message
-            )
-            if live_wiki_section:
-                logger.info("Proactive wiki section injected (%d chars).", len(live_wiki_section))
-            else:
-                logger.info("Proactive live wiki lookup returned no results.")
+            logger.info("Topical question detected; live lookup deferred until the main model requests it.")
 
     # 2d. Proactive web search for news / sports / web_search intents
     #
@@ -2020,18 +1992,26 @@ async def chat_completion(
         _entity_topic = _router_entities.get("topic", "").strip() if _router_entities else ""
         _web_query = _entity_topic or _extract_topic(last_message) or last_message
         _is_news = intent_str in ("news", "sports")
-        logger.info(
-            "Web search intent %r detected – proactive %s search for query %r.",
-            intent_str, "news" if _is_news else "web", _web_query,
-        )
-        web_search_section = await asyncio.get_running_loop().run_in_executor(
-            None, _web_search_context, _web_query, _is_news
-        )
-        if web_search_section:
-            _did_web_search = True
-            logger.info("Web search section injected (%d chars).", len(web_search_section))
+        if not _needs_proactive_web_search(intent_str, last_message):
+            logger.info("Skipping proactive web search for non-current/general query %r.", last_message[:120])
+            intent_str = "general"
+            _is_news = False
+            _web_query = ""
+        if intent_str == "general":
+            web_search_section = ""
         else:
-            logger.info("Proactive web search returned no results for intent %r.", intent_str)
+            logger.info(
+                "Web search intent %r detected – proactive %s search for query %r.",
+                intent_str, "news" if _is_news else "web", _web_query,
+            )
+            web_search_section = await asyncio.get_running_loop().run_in_executor(
+                None, _web_search_context, _web_query, _is_news
+            )
+            if web_search_section:
+                _did_web_search = True
+                logger.info("Web search section injected (%d chars).", len(web_search_section))
+            else:
+                logger.info("Proactive web search returned no results for intent %r.", intent_str)
 
     # 2e. Proactive weather lookup for weather intent
     #
@@ -2140,8 +2120,10 @@ async def chat_completion(
             "2. Für enzyklopädische Fakten (Personen, Orte, Geschichte, Konzepte) → [WIKI_SEARCH: ...]\n"
             "3. Für aktuelle Infos (Nachrichten, Sport, Preise, neue Releases, Echtzeit-Daten) → [WEB_SEARCH: ...] oder [NEWS_SEARCH: ...]\n"
             "4. Erfinde NIEMALS Suchergebnisse oder tue so, als hättest du im Internet gesucht.\n"
-            "5. Wenn du dir bei Fakten unsicher bist, nutze ein Werkzeug BEVOR du antwortest.\n"
-            "6. Bei ausdrücklichen enzyklopädischen Fragen über öffentliche Personen → [WIKI_SEARCH: Name]. "
+            "5. Verwende zuerst dein Wissen. Suche nicht automatisch bei jeder Sachfrage; nutze ein Werkzeug "
+            "nur bei konkreter Unsicherheit, Aktualitätsbedarf oder ausdrücklichem Recherchewunsch.\n"
+            "6. Bei ausdrücklichen Fragen über öffentliche Personen nur dann [WIKI_SEARCH: Name], wenn "
+            "du die erfragten Fakten nicht sicher beantworten kannst. "
             "Bei bloßen Namen, Gesprächsfragmenten und Aussagen über Bekannte keine Wikipedia-Suche; "
             "verwechsle private Bekannte nicht mit gleichnamigen Prominenten.\n"
             "7. Wenn du Informationen aus Tools verwendest, zitiere die Quelle mit einem Markdown-Link.\n"

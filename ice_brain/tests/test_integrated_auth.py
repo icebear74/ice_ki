@@ -11,6 +11,12 @@ import server
 
 
 class IntegratedAuthTests(unittest.TestCase):
+    def test_general_knowledge_question_does_not_force_web_search(self):
+        self.assertFalse(server._needs_proactive_web_search("web_search", "kennst du die PDC?"))
+        self.assertFalse(server._needs_proactive_web_search("web_search", "Was weißt du über Espresso?"))
+        self.assertTrue(server._needs_proactive_web_search("web_search", "Was kostet die PDC aktuell?"))
+        self.assertTrue(server._needs_proactive_web_search("news", "Was gibt es heute?"))
+
     def setUp(self):
         self.client = TestClient(server.app)
         server._sessions.clear()
