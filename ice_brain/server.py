@@ -43,6 +43,7 @@ from fastapi.staticfiles import StaticFiles
 from db.connection import init_db
 from llm_manager import LLMManager
 from models import (
+    MIN_PASSWORD_LENGTH,
     ChatCompletionChoice,
     ChatCompletionRequest,
     ChatCompletionResponse,
@@ -408,8 +409,8 @@ async def startup() -> None:
                 cursor.close()
             if not admins:
                 password = os.environ.get("ICE_ADMIN_PASSWORD", "")
-                if len(password) < 12:
-                    raise RuntimeError("ICE_ADMIN_PASSWORD must contain at least 12 characters")
+                if len(password) < MIN_PASSWORD_LENGTH:
+                    raise RuntimeError(f"ICE_ADMIN_PASSWORD must contain at least {MIN_PASSWORD_LENGTH} characters")
                 create_user(admin_username, role="admin", password=password)
         else:
             ensure_admin_user(admin_username)
@@ -577,8 +578,8 @@ async def auth_set_password(req: SetPasswordRequest) -> dict:
     from db.users import is_first_login, set_password  # noqa: PLC0415
     from db.connection import get_connection  # noqa: PLC0415
 
-    if not req.new_password or len(req.new_password) < 8:
-        return JSONResponse(status_code=400, content={"error": "Passwort muss mindestens 8 Zeichen haben."})
+    if not req.new_password or len(req.new_password) < MIN_PASSWORD_LENGTH:
+        return JSONResponse(status_code=400, content={"error": f"Passwort muss mindestens {MIN_PASSWORD_LENGTH} Zeichen haben."})
 
     try:
         if not is_first_login(req.user_id):
@@ -615,7 +616,8 @@ async def auth_create_user(req: CreateUserRequest) -> dict:
         return JSONResponse(status_code=400, content={"error": "Benutzername: nur Buchstaben, Zahlen, Punkt, Unterstrich und Bindestrich."})
     from db.users import create_user  # noqa: PLC0415
     from mysql.connector import IntegrityError  # noqa: PLC0415
-    password = secrets.token_urlsafe(18)
+    alphabet = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789"
+    password = "".join(secrets.choice(alphabet) for _ in range(12))
     try:
         create_user(username, password=password)
     except IntegrityError as exc:

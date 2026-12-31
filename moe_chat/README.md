@@ -60,7 +60,9 @@ kubectl -n moe-chat get secret ice-brain-credentials -o jsonpath='{.data.admin-p
 Das Passwort anschließend in der Oberfläche ändern. Danach enthält das Secret
 weiterhin das **ursprüngliche** Bootstrap-Passwort, nicht das neue Passwort.
 Admins können weitere Konten über **Benutzer anlegen** erstellen; deren
-Initialpasswort wird einmal angezeigt und sollte ebenfalls geändert werden.
+Initialpasswort besteht aus 12 zufälligen, gut unterscheidbaren Buchstaben und
+Ziffern ohne Sonderzeichen. Es wird einmal angezeigt und sollte anschließend
+geändert werden. Selbst gewählte Passwörter benötigen mindestens acht Zeichen.
 Thinking ist zunächst eingeschaltet und lässt sich pro Browser umstellen.
 Der angezeigte Denktext stammt vom Modell und belegt keine tatsächliche
 Ausführung von Code oder Überprüfung von Fakten.

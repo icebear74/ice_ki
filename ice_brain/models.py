@@ -16,6 +16,9 @@ from pydantic import BaseModel, Field
 # Auth models
 # ---------------------------------------------------------------------------
 
+MIN_PASSWORD_LENGTH = 8
+
+
 class LoginRequest(BaseModel):
     username: str
     password: str = ""   # empty string is valid for first-login check
@@ -71,7 +74,7 @@ class CreateUserRequest(BaseModel):
 class ChangePasswordRequest(BaseModel):
     session_token: str
     current_password: str
-    new_password: str = Field(min_length=12, max_length=256)
+    new_password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=256)
 
 
 # ---------------------------------------------------------------------------

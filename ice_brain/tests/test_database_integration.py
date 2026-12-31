@@ -77,7 +77,7 @@ class DatabaseIntegrationTests(unittest.TestCase):
             patch.dict(sys.modules, {"config": cfg}),
             patch.dict(os.environ, {
                 "ICE_DB_PRECREATED": "1", "ICE_REQUIRE_AUTH": "1",
-                "ICE_ADMIN_PASSWORD": "initial-test-password",
+                "ICE_ADMIN_PASSWORD": "adminpw8",
                 "ICE_REMOTE_LLM_URL": f"http://127.0.0.1:{cls.model.server_port}",
                 "ICE_SYSTEM_PROMPT": "Bitte antworte auf Deutsch.",
             }),
@@ -98,7 +98,7 @@ class DatabaseIntegrationTests(unittest.TestCase):
         from db.memory import extract_memories_sync, semantic_recall
 
         self.assertEqual(self.client.get("/ready").status_code, 200)
-        admin = self.client.post("/auth/login", json={"username": "admin", "password": "initial-test-password"})
+        admin = self.client.post("/auth/login", json={"username": "admin", "password": "adminpw8"})
         self.assertEqual(admin.status_code, 200, admin.text)
         admin_token = admin.json()["token"]
         tokens = {}
@@ -107,6 +107,7 @@ class DatabaseIntegrationTests(unittest.TestCase):
             created = self.client.post("/auth/create-user", json={"username": username, "session_token": admin_token})
             self.assertEqual(created.status_code, 200, created.text)
             passwords[username] = created.json()["password"]
+            self.assertRegex(passwords[username], r"^[abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789]{12}$")
             login = self.client.post("/auth/login", json={"username": username, "password": created.json()["password"]})
             self.assertEqual(login.status_code, 200, login.text)
             tokens[username] = login.json()["token"]
@@ -220,15 +221,22 @@ class DatabaseIntegrationTests(unittest.TestCase):
         })
         self.assertEqual(rejected.status_code, 403, rejected.text)
         self.assertEqual(server._resolve_token(tokens["alice"]), "alice")
+        too_short = self.client.post("/auth/change-password", json={
+            "session_token": tokens["alice"],
+            "current_password": passwords["alice"],
+            "new_password": "1234567",
+        })
+        self.assertEqual(too_short.status_code, 422, too_short.text)
+        self.assertEqual(server._resolve_token(tokens["alice"]), "alice")
         changed = self.client.post("/auth/change-password", json={
             "session_token": tokens["alice"],
             "current_password": passwords["alice"],
-            "new_password": "different-test-password",
+            "new_password": "newpass8",
         })
         self.assertEqual(changed.status_code, 200, changed.text)
         self.assertIsNone(server._resolve_token(tokens["alice"]))
         self.assertEqual(self.client.post("/auth/login", json={
-            "username": "alice", "password": "different-test-password"
+            "username": "alice", "password": "newpass8"
         }).status_code, 200)
 
         self.client.cookies.clear()
@@ -238,7 +246,7 @@ class DatabaseIntegrationTests(unittest.TestCase):
         from db.connection import get_connection
         from workers.review import run_next_review
 
-        admin = self.client.post("/auth/login", json={"username": "admin", "password": "initial-test-password"}).json()["token"]
+        admin = self.client.post("/auth/login", json={"username": "admin", "password": "adminpw8"}).json()["token"]
         created = self.client.post("/auth/create-user", json={"username": "reviewer", "session_token": admin}).json()
         token = self.client.post("/auth/login", json={"username": "reviewer", "password": created["password"]}).json()["token"]
         with get_connection() as conn:
@@ -353,7 +361,7 @@ class DatabaseIntegrationTests(unittest.TestCase):
     def test_time_and_permanent_locations_in_unrelated_chat(self):
         from db.connection import get_connection
 
-        admin = self.client.post("/auth/login", json={"username": "admin", "password": "initial-test-password"}).json()["token"]
+        admin = self.client.post("/auth/login", json={"username": "admin", "password": "adminpw8"}).json()["token"]
         created = self.client.post("/auth/create-user", json={"username": "loc-alice", "session_token": admin}).json()
         with get_connection() as conn:
             cursor = conn.cursor()

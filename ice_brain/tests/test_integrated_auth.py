@@ -2,7 +2,7 @@ import os
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 
@@ -46,6 +46,37 @@ class IntegratedAuthTests(unittest.TestCase):
                 "username": "bob", "session_token": token
             })
         self.assertEqual(response.status_code, 403)
+
+    def test_new_user_receives_readable_initial_password(self):
+        token = server._new_token("admin")
+        with patch.object(server, "_get_user_role", return_value="admin"), \
+             patch("db.users.create_user") as create_user:
+            response = self.client.post("/auth/create-user", json={
+                "username": "bob", "session_token": token,
+            })
+        self.assertEqual(response.status_code, 200)
+        password = response.json()["password"]
+        self.assertRegex(password, r"^[abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789]{12}$")
+        create_user.assert_called_once_with("bob", password=password)
+
+    def test_password_change_accepts_eight_but_rejects_seven(self):
+        token = server._new_token("alice")
+        connection = MagicMock()
+        connection.__enter__.return_value.cursor.return_value.fetchone.return_value = ("stored",)
+        with patch("db.connection.get_connection", return_value=connection), \
+             patch("db.users.verify_password", return_value=True), \
+             patch("db.users.set_password") as set_password:
+            short = self.client.post("/auth/change-password", json={
+                "session_token": token, "current_password": "current", "new_password": "1234567",
+            })
+            self.assertEqual(short.status_code, 422)
+            set_password.assert_not_called()
+            accepted = self.client.post("/auth/change-password", json={
+                "session_token": token, "current_password": "current", "new_password": "12345678",
+            })
+            self.assertEqual(accepted.status_code, 200)
+            set_password.assert_called_once_with("alice", "12345678")
+        self.assertIsNone(server._resolve_token(token))
 
     def test_split_tool_marker_is_hidden_but_markdown_is_preserved(self):
         filt = server._ToolCallStreamFilter()
