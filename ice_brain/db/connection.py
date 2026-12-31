@@ -201,6 +201,7 @@ _EXTRA_COLUMNS: list[tuple[str, str, str]] = [
         "model_name",
         "VARCHAR(16) NOT NULL DEFAULT 'cpu'",
     ),
+    ("review_jobs", "review_version", "SMALLINT NOT NULL DEFAULT 0"),
     ("review_candidates", "temporal", "VARCHAR(16) NULL"),
     ("review_candidates", "ttl_hours", "SMALLINT NULL"),
     ("review_candidates", "relation_name", "VARCHAR(128) NULL"),

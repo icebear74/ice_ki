@@ -463,9 +463,17 @@ class DatabaseIntegrationTests(unittest.TestCase):
         self.assertIn("Analyse anwenden", preview)
         from db.review import get_review, apply_review
         job = get_review("reviewer")
+        candidates = job[-1]
+        link_candidate = next(c[-1] for c in candidates if c[0] == "unlink")
+        memory_candidate = next(c[-1] for c in candidates if c[2] == memory_id and c[0] == "replace")
+        delete_candidate = next(c[-1] for c in candidates if c[0] == "delete")
         self.assertIsNone(get_review("admin", job[0]))
         with self.assertRaises(ValueError):
-            apply_review("admin", job[0])
+            apply_review("admin", job[0], memory_candidate)
+        with self.assertRaisesRegex(ValueError, "einzelnen Vorschlag"):
+            apply_review("reviewer", job[0])
+        with self.assertRaisesRegex(ValueError, "nur zur Prüfung"):
+            apply_review("reviewer", job[0], delete_candidate)
 
         with get_connection() as conn:
             cursor = conn.cursor()
@@ -473,7 +481,7 @@ class DatabaseIntegrationTests(unittest.TestCase):
             conn.commit()
             cursor.close()
         with self.assertRaisesRegex(ValueError, "Recherche-Verknüpfung"):
-            apply_review("reviewer", job[0])
+            apply_review("reviewer", job[0], link_candidate)
         with get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("UPDATE wiki_cache SET summary = 'Anderes Thema' WHERE id = %s", (unrelated_id,))
@@ -485,7 +493,7 @@ class DatabaseIntegrationTests(unittest.TestCase):
             conn.commit()
             cursor.close()
         with self.assertRaisesRegex(ValueError, "inzwischen geändert"):
-            apply_review("reviewer", job[0])
+            apply_review("reviewer", job[0], memory_candidate)
         with get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT COUNT(*) FROM user_memory WHERE user_id = 'reviewer' AND content = 'Mag Achterbahnen'")
@@ -494,12 +502,15 @@ class DatabaseIntegrationTests(unittest.TestCase):
             cursor.execute("UPDATE review_candidates c JOIN user_memory m ON m.id = c.memory_id SET c.memory_updated_at = m.updated_at WHERE c.job_id = %s", (job[0],))
             conn.commit()
             cursor.close()
-        payload["messages"] = [{"role": "user", "content": f"Analyse anwenden {job[0]}"}]
-        self.assertIn("5 Vorschläge übernommen", self.client.post("/v1/chat/completions", json=payload).json()["choices"][0]["message"]["content"])
+        for candidate in candidates:
+            if candidate[0] == "delete":
+                continue
+            payload["messages"] = [{"role": "user", "content": f"Analyse anwenden {job[0]} {candidate[-1]}"}]
+            self.assertIn("1 Vorschlag übernommen", self.client.post("/v1/chat/completions", json=payload).json()["choices"][0]["message"]["content"])
         with get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT content FROM user_memory WHERE user_id = 'reviewer' ORDER BY content")
-            self.assertEqual([row[0] for row in cursor.fetchall()], ["Europe/Berlin", "Geschützte Erinnerung", "Mag Achterbahnen", "Mag Kräutertee", "Mag Züge", "Trinkt gerade Espresso"])
+            self.assertEqual([row[0] for row in cursor.fetchall()], ["Europe/Berlin", "Geschützte Erinnerung", "Mag Achterbahnen", "Mag Kaffee", "Mag Kräutertee", "Mag Züge", "Trinkt gerade Espresso"])
             cursor.execute("SELECT COUNT(*) FROM conversation_log WHERE user_id = 'reviewer'")
             self.assertEqual(cursor.fetchone()[0], 1)
             cursor.execute("SELECT COUNT(*) FROM memory_knowledge_link WHERE memory_id = %s", (memory_id,))
@@ -577,7 +588,7 @@ class DatabaseIntegrationTests(unittest.TestCase):
             self.assertTrue(run_next_review(manager))
         preview = get_review(user_id, job_id)
         self.assertEqual(preview[-1][0][0], "move_to_relation")
-        self.assertEqual(apply_review(user_id, job_id), 1)
+        self.assertEqual(apply_review(user_id, job_id, preview[-1][0][-1]), 1)
         with get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT COUNT(*) FROM user_memory WHERE user_id = %s AND content LIKE '%Brüder'", (user_id,))
@@ -620,6 +631,14 @@ class DatabaseIntegrationTests(unittest.TestCase):
                 "'permanent', 'Dinslaken statt Duisburg', %s, 'Korrektur des Wohnorts')",
                 (job_id, memory_id, "Das ist in der Nähe von Duisburg. (📍 51.4350, 6.7596)", updated_at),
             )
+            candidate_id = cursor.lastrowid
+            conn.commit()
+            cursor.close()
+        with self.assertRaisesRegex(ValueError, "alte Vorschau"):
+            apply_review(user_id, job_id, candidate_id)
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("UPDATE review_jobs SET review_version = 1 WHERE id = %s", (job_id,))
             conn.commit()
             cursor.close()
         with patch(
@@ -629,7 +648,7 @@ class DatabaseIntegrationTests(unittest.TestCase):
                 "display_name": "Dinslaken, Nordrhein-Westfalen, Deutschland",
             },
         ) as geocode:
-            self.assertEqual(apply_review(user_id, job_id), 1)
+            self.assertEqual(apply_review(user_id, job_id, candidate_id), 1)
         geocode.assert_called_once_with("Dinslaken")
         with get_connection() as conn:
             cursor = conn.cursor()

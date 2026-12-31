@@ -141,9 +141,13 @@ Vorliebe oder Gewohnheit abzuleiten.
 Ist eine Recherche-Verknüpfung nach zwei Versuchen nicht prüfbar, bleibt sie
 unverändert und wird im Status als Hinweis ausgewiesen.
 
-Erst `Analyse anwenden <ID>` übernimmt **alle** Vorschläge; Löschen ist dabei
-endgültig. Hat sich eine betroffene Erinnerung seit der Vorschau geändert,
-wird nichts übernommen und eine neue Analyse ist nötig. Grundregeln bleiben
+`Analyse anwenden <Analyse-ID> <Vorschlag-ID>` übernimmt nach Prüfung genau
+einen Vorschlag. Alte Vorschauen sind nicht mehr anwendbar; bitte erneut
+analysieren. Löschvorschläge sind nur Hinweise und können ausschließlich über
+**Erinnerungen / Wiki** manuell umgesetzt werden. Ein fehlender Gesprächsbeleg
+im ausgewählten Zeitraum beweist nicht, dass die Erinnerung falsch ist.
+Hat sich eine betroffene Erinnerung seit der Vorschau geändert,
+wird der Vorschlag nicht übernommen und eine neue Analyse ist nötig. Grundregeln bleiben
 und Zeitzoneneinstellungen geschützt. Bei geänderten oder gelöschten Erinnerungen werden deren Recherche-
 Verknüpfungen ebenfalls entfernt.
 Gesprächsprotokolle und gemeinsame Wikipedia-Quellen bleiben erhalten.

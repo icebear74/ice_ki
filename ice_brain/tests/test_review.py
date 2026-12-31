@@ -9,6 +9,45 @@ from workers import review
 
 
 class ReviewTests(unittest.TestCase):
+    def test_contextual_correction_is_resolved_only_with_clear_adjacent_person(self):
+        messages = [
+            "Anna Beispiel hat sogar 3 Brüder und ist 40 Jahre alt.",
+            "Ich habe mich vertan, meine Bekannte hat 4 Brüder.",
+        ]
+        check = review._relation_evidence_is_grounded
+        self.assertTrue(check(messages, "Anna Beispiel", "Anna Beispiel hat 4 Brüder", messages[1]))
+        self.assertFalse(check(messages, "Anna Beispiel", "Anna Beispiel hat 3 Brüder", messages[0]))
+        self.assertFalse(check([messages[0], "Ich mag Tee", messages[1]], "Anna Beispiel", "Anna Beispiel hat 4 Brüder", messages[1]))
+        self.assertFalse(check(messages + ["Sie hat 5 Brüder"], "Anna Beispiel", "Anna Beispiel hat 4 Brüder", messages[1]))
+        self.assertFalse(check([messages[0] + " Maria hat zwei Schwestern.", "Sie hat 4 Brüder"],
+                               "Anna Beispiel", "Anna Beispiel hat 4 Brüder", "Sie hat 4 Brüder"))
+        self.assertTrue(check([messages[0], "Sie hat sogar 4 Brüder"], "Anna Beispiel",
+                              "Anna Beispiel hat 4 Brüder", "Sie hat sogar 4 Brüder"))
+
+    def test_supported_residence_and_corrected_relation_are_not_deletion_hints(self):
+        messages = [
+            "Ich wohne in Dinslaken. Das ist in der Nähe von Duisburg.",
+            "Anna Beispiel hat sogar 3 Brüder und ist 40 Jahre alt.",
+            "Ich habe mich vertan, meine Bekannte hat 4 Brüder.",
+        ]
+        memories = [
+            ("user_memory", 6, "Wohnt in Dinslaken, Dinslaken, Kreis Wesel", "date", "location", "permanent"),
+            ("relation_memory", 7, "Anna Beispiel hat 4 Brüder", "date", "relationship", "permanent"),
+            ("user_memory", 8, "In der Nähe von Duisburg", "date", "location", "permanent"),
+            ("user_memory", 9, "Mag Tee", "date", "preference", "permanent"),
+        ]
+        def response(_manager, prompt):
+            if "\nErinnerung: " in prompt:
+                return {"action": "delete", "reason": "Bitte prüfen", "evidence": "kein Beleg"}
+            return []
+
+        warnings = []
+        with patch("workers.review._json_response", side_effect=response):
+            result = review._proposals(Mock(), messages, memories, warnings=warnings)
+        self.assertEqual([(row[1], row[2]) for row in result], [("delete", 8), ("delete", 9)])
+        self.assertTrue(all("Kein passendes Gesprächszitat" in row[7] for row in result))
+        self.assertEqual(len(warnings), 2)
+
     def test_delete_does_not_require_temporal_metadata(self):
         manager = Mock()
         manager.chat_completion.side_effect = [

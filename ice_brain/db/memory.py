@@ -162,6 +162,8 @@ LOCATION FACTS:
 - For permanent moves ("Ich bin nach München gezogen") or residence ("Ich wohne in Köln"), set "temporal" to "permanent" with no TTL and category "location".
 - Do NOT include latitude/longitude fields in the JSON output – geocoding is handled automatically after extraction.
 - Examples: "Ich wohne in Dinslaken" → category "location", content "Wohnt in Dinslaken".
+- A nearby city used only to clarify a place is not a separate user location or personal fact:
+  "Das ist in der Nähe von Duisburg" after a residence statement is context, not a second residence.
 
 AMBIGUITY: When a relation type is unclear (e.g. "meine Freundin" could be partner or friend), add an entry to "ambiguities".
 

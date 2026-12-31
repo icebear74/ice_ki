@@ -23,6 +23,73 @@ _TEMPORAL = {"permanent", "current", "past"}
 _MAX_TTL_HOURS = 168
 
 
+def _relation_evidence_is_grounded(messages: list[str], name: str, proposed: str, evidence: str) -> bool:
+    """Conservatively resolve a numeric correction to the immediately preceding named statement."""
+    numbers = r"\b\d+\b"
+    proposed_numbers = re.findall(numbers, proposed)
+    topics = set(re.findall(r"[^\W\d_]{4,}", proposed.casefold()))
+    topics -= set(re.findall(r"[^\W\d_]+", name.casefold()))
+    for index, message in enumerate(messages):
+        if evidence not in message:
+            continue
+        if proposed_numbers and any(
+            topics.intersection(re.findall(r"[^\W\d_]+", later.casefold()))
+            and re.search(numbers, later)
+            for later in messages[index + 1:]
+        ):
+            continue
+        if name.casefold() in evidence.casefold():
+            if proposed_numbers and proposed_numbers != re.findall(numbers, evidence)[:len(proposed_numbers)]:
+                continue
+            return True
+        if index == 0 or not proposed_numbers:
+            continue
+        previous = messages[index - 1]
+        named_statement = re.search(
+            rf"\b{re.escape(name)}\s+hat\b", previous, re.IGNORECASE,
+        )
+        current_statement = re.search(
+            r"\b(?:sie|meine\s+bekannte)\s+hat\b", message, re.IGNORECASE,
+        )
+        if not named_statement or not current_statement:
+            continue
+        other_context = previous[:named_statement.start()] + previous[named_statement.end():]
+        if re.search(r"\b[A-ZÄÖÜ][a-zäöüß-]+\s+hat\b", other_context):
+            continue
+        previous_fact = previous[named_statement.end():].casefold()
+        current_fact = message[current_statement.end():].casefold()
+        if (
+            not topics.intersection(re.findall(r"[^\W\d_]+", previous_fact))
+            or not topics.intersection(re.findall(r"[^\W\d_]+", current_fact))
+        ):
+            continue
+        if proposed_numbers != re.findall(numbers, current_fact)[:len(proposed_numbers)]:
+            continue
+        return True
+    return False
+
+
+def _directly_supported_memory(source: str, content: str, category: str, messages: list[str]) -> bool:
+    if source == "user_memory" and category in {"location", "preference"}:
+        from tools.geocoding import location_place_name
+        place = location_place_name(content)
+        if place:
+            for message in messages:
+                for sentence in re.split(r"[.!?\n]", message):
+                    if re.search(r"\bich\s+(?:wohne|lebe)\s+in\b", sentence, re.IGNORECASE):
+                        observed = location_place_name(sentence)
+                        if observed and observed.casefold() == place.casefold():
+                            return True
+    if source == "relation_memory":
+        match = re.match(r"\s*(.+?)\s+hat\b", content, re.IGNORECASE)
+        if match:
+            return any(
+                _relation_evidence_is_grounded(messages, match.group(1), content, message)
+                for message in messages
+            )
+    return False
+
+
 def requeue_interrupted_reviews() -> None:
     with get_connection() as conn:
         cursor = conn.cursor()
@@ -134,12 +201,25 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
         result = _validated_response(
             manager,
             "Prüfe diese gespeicherte Erinnerung ausschließlich anhand der Nutzernachrichten. "
-            "Nur bei eindeutigen Belegen schlage delete oder replace vor; sonst keep. "
+            "Nur bei eindeutigen Belegen schlage replace oder move_to_relation vor; sonst keep. "
             "Niemals aus dem Kontext Tatsachen erfinden. "
+            "Ein fehlender Beleg im untersuchten Zeitraum ist kein Beweis, dass eine Erinnerung falsch ist. "
+            "Explizite Selbstaussagen wie 'Ich wohne in X' belegen den eigenen Wohnort. "
+            "Mögliche unbelegte oder doppelte Einträge kannst du als delete zur manuellen Prüfung markieren; "
+            "sie werden nicht automatisch gelöscht. Erkläre dabei, dass der Beleg fehlt oder dass es sich nur um ein mögliches Duplikat handelt. "
+            "Eine direkte Korrektur wie 'ich habe mich vertan, meine Bekannte hat 4 Brüder' bezieht sich "
+            "bei eindeutigem Gesprächsbezug auf die zuvor genannte Bekannte; die neuere Angabe ersetzt die ältere. "
+            "Auch 'sie hat sogar 4 Brüder' nach 'Anna Beispiel hat 3 Brüder' kann diese Korrektur sein. "
+            "Verwende stets die letzte eindeutige Korrektur, erhalte den korrigierten Beziehungsfakt. "
+            "Ist der Bezug nicht eindeutig, lösche den Beziehungsfakt nicht, sondern lasse ihn unverändert. "
             "Wenn die Erinnerung eine eindeutig benannte andere Person beschreibt und fälschlich in user_memory liegt, "
             "schlage move_to_relation vor und liefere deren Namen, relation_type und einen Fakt mit Namen. "
             "Familienangaben wie die Anzahl von Geschwistern einer anderen Person gehören in relation_memory, nie in user_memory. "
-            "Ein ausdrücklich genannter Wohnort gehört in location. 'In der Nähe von X' ist kein exakter Wohnort X. "
+            "Ein ausdrücklich genannter Wohnort gehört in location. "
+            "'Das ist in der Nähe von X' kann eine Orts-Erläuterung zur Unterscheidung gleichnamiger Orte sein; "
+            "es ist weder ein Wohnort X noch ein eigener persönlicher Fakt. "
+            "Ein solcher isolierter Nähe-Eintrag ist lediglich zur manuellen Prüfung zu markieren; "
+            "der ausdrücklich genannte Wohnort selbst bleibt erhalten. "
             "Bei einer Wohnortkorrektur keine Koordinaten erfinden oder vom falschen Bezugsort übernehmen. "
             "Eine bloße Erwähnung eines Themas oder eine Frage wie 'Kennst du die PDC?' "
             "belegt nicht, dass der Benutzer das Thema mag, besitzt oder ausübt. "
@@ -170,6 +250,20 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
         action = result["action"]
         if action == "keep":
             continue
+        if action == "delete":
+            if _directly_supported_memory(source, content, category, messages):
+                if warnings is not None:
+                    warnings.append(f"Erinnerung {source}/{memory_id}: Löschhinweis verworfen, da die Aussage im Gespräch gestützt wird.")
+                continue
+            reason = result.get("reason")
+            evidence = result.get("evidence")
+            if not isinstance(reason, str) or not reason.strip() or len(reason) > 500:
+                reason = "Das Modell empfiehlt eine manuelle Prüfung."
+            if not isinstance(evidence, str) or not evidence.strip() or len(evidence) > 1000 or not any(evidence in m for m in messages):
+                evidence = "Kein passendes Gesprächszitat im gewählten Zeitraum."
+            output.append((source, action, memory_id, None, content, None, None, evidence,
+                           updated_at, reason.strip(), None, None, None, None))
+            continue
         if warnings is not None:
             warnings.append(f"Erinnerung {source}/{memory_id}: Änderungsvorschlag ungültig oder ohne passenden Gesprächsbeleg; unverändert.")
         evidence = result.get("evidence", "")
@@ -180,9 +274,7 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
             new_category = None
         temporal = result.get("temporal")
         ttl_hours = result.get("ttl_hours")
-        if action == "delete":
-            temporal, ttl_hours = None, None
-        elif temporal not in _TEMPORAL:
+        if temporal not in _TEMPORAL:
             continue
         if temporal == "current":
             if not isinstance(ttl_hours, int) or isinstance(ttl_hours, bool) or not 1 <= ttl_hours <= _MAX_TTL_HOURS:
@@ -192,15 +284,16 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
         relation_name = result.get("relation_name")
         relation_type = result.get("relation_type")
         if action == "move_to_relation":
-            all_messages = "\n".join(messages)
             if (
                 source != "user_memory"
                 or not isinstance(relation_name, str)
                 or not relation_name.strip()
                 or len(relation_name) > 128
-                or relation_name.casefold() not in all_messages.casefold()
                 or relation_type not in _RELATION_TYPES
                 or new_category not in _RELATION_CATEGORIES
+                or not isinstance(proposed, str)
+                or not isinstance(evidence, str)
+                or not _relation_evidence_is_grounded(messages, relation_name.strip(), proposed, evidence)
             ):
                 continue
             relation_name = relation_name.strip()
@@ -360,7 +453,7 @@ def run_next_review(manager, main_manager=None) -> bool:
                     (job_id, *candidate),
                 )
             cursor.execute(
-                "UPDATE review_jobs SET status = 'completed', checked_count = %s, error = %s WHERE id = %s",
+                "UPDATE review_jobs SET status = 'completed', review_version = 1, checked_count = %s, error = %s WHERE id = %s",
                 (len(memories), "\n".join(warnings)[:500] if warnings else None, job_id),
             )
             conn.commit()

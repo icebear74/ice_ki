@@ -25,7 +25,7 @@ def get_review(user_id: str, job_id: int | None = None) -> tuple | None:
     with get_connection() as conn:
         cursor = conn.cursor()
         query = (
-            "SELECT id, days, status, checked_count, error, model_name FROM review_jobs "
+            "SELECT id, days, status, checked_count, error, model_name, review_version FROM review_jobs "
             "WHERE user_id = %s "
         )
         params = (user_id,)
@@ -39,7 +39,7 @@ def get_review(user_id: str, job_id: int | None = None) -> tuple | None:
             return None
         cursor.execute(
             "SELECT action, source, memory_id, content, proposed_content, reason, evidence, category, "
-            "temporal, ttl_hours, relation_name, relation_type "
+            "temporal, ttl_hours, relation_name, relation_type, id "
             "FROM review_candidates WHERE job_id = %s ORDER BY id",
             (job[0],),
         )
@@ -48,8 +48,10 @@ def get_review(user_id: str, job_id: int | None = None) -> tuple | None:
     return (*job, candidates)
 
 
-def apply_review(user_id: str, job_id: int) -> int:
-    """Atomically apply unchanged, user-owned candidates after confirmation."""
+def apply_review(user_id: str, job_id: int, candidate_id: int | None = None) -> int:
+    """Apply one explicitly selected, unchanged, user-owned candidate."""
+    if candidate_id is None or candidate_id <= 0:
+        raise ValueError("Bitte einen einzelnen Vorschlag mit Analyse-ID und Vorschlag-ID auswählen.")
     user_categories = {
         "personal", "preference", "hobby", "relationship", "experience",
         "activity", "mood", "plan", "topic", "location",
@@ -62,22 +64,28 @@ def apply_review(user_id: str, job_id: int) -> int:
         cursor = conn.cursor()
         try:
             cursor.execute(
-                "SELECT status FROM review_jobs WHERE id = %s AND user_id = %s FOR UPDATE",
+                "SELECT status, review_version FROM review_jobs WHERE id = %s AND user_id = %s FOR UPDATE",
                 (job_id, user_id),
             )
             row = cursor.fetchone()
             if not row or row[0] != "completed":
                 raise ValueError("Die abgeschlossene Vorschau wurde nicht gefunden oder bereits angewendet.")
+            if row[1] != 1:
+                raise ValueError("Diese alte Vorschau ist nicht mehr anwendbar. Bitte erneut analysieren.")
             cursor.execute(
                 "SELECT action, source, memory_id, cache_id, content, memory_updated_at, proposed_content, "
                 "category, temporal, ttl_hours, relation_name, relation_type "
-                "FROM review_candidates WHERE job_id = %s ORDER BY id",
-                (job_id,),
+                "FROM review_candidates WHERE job_id = %s AND id = %s",
+                (job_id, candidate_id),
             )
             candidates = cursor.fetchall()
+            if not candidates:
+                raise ValueError("Der Vorschlag wurde nicht gefunden oder bereits angewendet.")
+            if candidates[0][0] == "delete":
+                raise ValueError("Löschvorschläge dienen nur zur Prüfung. Bitte gegebenenfalls in Erinnerungen / Wiki manuell löschen.")
             for (action, source, memory_id, cache_id, content, updated_at, proposed, category,
                  temporal, ttl_hours, relation_name, relation_type) in candidates:
-                if action not in {"add", "delete", "replace", "unlink", "move_to_relation"}:
+                if action not in {"add", "replace", "unlink", "move_to_relation"}:
                     raise ValueError("Die Vorschau enthält eine unbekannte Aktion.")
                 if action == "unlink":
                     if source == "memory_knowledge_link":
@@ -163,15 +171,7 @@ def apply_review(user_id: str, job_id: int) -> int:
 
             for (action, source, memory_id, cache_id, _, _, proposed, category,
                  temporal, ttl_hours, relation_name, relation_type) in candidates:
-                if action == "delete" and source == "user_memory":
-                    cursor.execute("DELETE FROM user_memory WHERE id = %s AND user_id = %s", (memory_id, user_id))
-                elif action == "delete":
-                    cursor.execute(
-                        "DELETE rm FROM relation_memory rm JOIN relations r ON r.id = rm.relation_id "
-                        "WHERE rm.id = %s AND r.user_id = %s",
-                        (memory_id, user_id),
-                    )
-                elif action == "unlink":
+                if action == "unlink":
                     table = "memory_knowledge_link" if source == "memory_knowledge_link" else "relation_knowledge_link"
                     cursor.execute(f"DELETE FROM {table} WHERE memory_id = %s AND cache_id = %s", (memory_id, cache_id))
                 elif action in {"add", "move_to_relation"}:
@@ -270,8 +270,11 @@ def apply_review(user_id: str, job_id: int) -> int:
                             (proposed, vector, category, temporal, ttl_hours, ttl_hours, memory_id, user_id),
                         )
                 if cursor.rowcount != 1 and action != "move_to_relation":
-                    raise RuntimeError("Die Erinnerung konnte nicht gelöscht werden.")
-            cursor.execute("UPDATE review_jobs SET status = 'applied' WHERE id = %s", (job_id,))
+                    raise RuntimeError("Der Vorschlag konnte nicht angewendet werden.")
+            cursor.execute("DELETE FROM review_candidates WHERE job_id = %s AND id = %s", (job_id, candidate_id))
+            cursor.execute("SELECT COUNT(*) FROM review_candidates WHERE job_id = %s", (job_id,))
+            if cursor.fetchone()[0] == 0:
+                cursor.execute("UPDATE review_jobs SET status = 'applied' WHERE id = %s", (job_id,))
             conn.commit()
             applied_count = len(candidates)
         except Exception:

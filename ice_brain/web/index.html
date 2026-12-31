@@ -571,7 +571,7 @@
       <button type="button" data-command="analysiere die letzten 2 Tage neu mit Hauptmodell" data-select="2">Erinnerungen mit Hauptmodell neu analysieren</button>
       <button type="button" data-command="Analyse Status">Letzte Analyse und Vorschläge anzeigen</button>
       <button type="button" data-command="Analyse Status &lt;ID&gt;" data-select="&lt;ID&gt;">Bestimmte Analyse anzeigen</button>
-      <button type="button" data-command="Analyse anwenden &lt;ID&gt;" data-select="&lt;ID&gt;">Analyse nach Prüfung bestätigen</button>
+      <button type="button" data-command="Analyse anwenden &lt;Analyse-ID&gt; &lt;Vorschlag-ID&gt;" data-select="&lt;Analyse-ID&gt;">Einzelnen Vorschlag nach Prüfung bestätigen</button>
       <div id="admin-commands" class="hidden">
         <h2>Administration</h2>
         <button type="button" data-command="anreicherung starten">Anreicherung starten</button>
@@ -1081,7 +1081,9 @@
     const analysis = /^analyse\s+(status|anwenden)(?:\s+(.+))?$/i.exec(text);
     if (analysis) {
       if (!analysis[2]) return analysis[1].toLowerCase() === 'anwenden';
-      return !/^\d+$/.test(analysis[2]);
+      return analysis[1].toLowerCase() === 'anwenden'
+        ? !/^\d+\s+\d+$/.test(analysis[2])
+        : !/^\d+$/.test(analysis[2]);
     }
     return /^informier(?:e)?\s+dich\s+(?:umfassend\s+)?über(?:\s+<Thema>)?$/i.test(text);
   }

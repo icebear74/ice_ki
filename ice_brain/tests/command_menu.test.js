@@ -64,17 +64,17 @@ test('menu prepares commands, selects parameters and preserves unconfirmed draft
   assert.equal(ui.commandMenu.open, false);
 
   ui.commandMenu.open = true;
-  ui.click({ command: 'Analyse anwenden <ID>', select: '<ID>' });
-  assert.equal(ui.input.selection, '<ID>');
-  assert.equal(ui.input.value, 'Analyse anwenden <ID>');
+  ui.click({ command: 'Analyse anwenden <Analyse-ID> <Vorschlag-ID>', select: '<Analyse-ID>' });
+  assert.equal(ui.input.selection, '<Analyse-ID>');
+  assert.equal(ui.input.value, 'Analyse anwenden <Analyse-ID> <Vorschlag-ID>');
 });
 
 test('unfinished commands are blocked without blocking complete commands', () => {
   const { context } = setup();
-  for (const text of ['informiere dich über', 'informiere dich umfassend über <Thema>', 'Analyse anwenden', 'Analyse anwenden <ID>', 'Analyse anwenden abc', 'Analyse Status <ID>']) {
+  for (const text of ['informiere dich über', 'informiere dich umfassend über <Thema>', 'Analyse anwenden', 'Analyse anwenden <ID>', 'Analyse anwenden 12', 'Analyse anwenden abc', 'Analyse Status <ID>']) {
     assert.equal(context.isIncompleteCommand(text), true, text);
   }
-  for (const text of ['hilfe', 'Analyse Status', 'Analyse anwenden 12', 'informiere dich über Europa-Park']) {
+  for (const text of ['hilfe', 'Analyse Status', 'Analyse anwenden 12 34', 'informiere dich über Europa-Park']) {
     assert.equal(context.isIncompleteCommand(text), false, text);
   }
 });

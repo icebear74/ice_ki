@@ -1649,7 +1649,7 @@ async def chat_completion(
         last_message, re.IGNORECASE,
     )
     review_status = re.fullmatch(r"\s*analyse\s+status(?:\s+(\d+))?\s*[.!?]?\s*", last_message, re.IGNORECASE)
-    review_apply = re.fullmatch(r"\s*analyse\s+anwenden\s+(\d+)\s*[.!]?\s*", last_message, re.IGNORECASE)
+    review_apply = re.fullmatch(r"\s*analyse\s+anwenden\s+(\d+)(?:\s+(\d+))?\s*[.!]?\s*", last_message, re.IGNORECASE)
     if review_request or review_status or review_apply:
         if not authed_user_id:
             return JSONResponse(status_code=401, content={"error": "Für die Neuanalyse ist eine Anmeldung erforderlich."})
@@ -1677,15 +1677,16 @@ async def chat_completion(
                 )
             elif review_apply:
                 review_id = int(review_apply.group(1))
-                count = await asyncio.to_thread(apply_review, authed_user_id, review_id)
-                reply = f"Analyse #{review_id}: {count} Vorschläge übernommen. Gesprächsprotokolle und gemeinsame Quellen bleiben erhalten."
+                candidate_id = int(review_apply.group(2)) if review_apply.group(2) else None
+                count = await asyncio.to_thread(apply_review, authed_user_id, review_id, candidate_id)
+                reply = f"Analyse #{review_id}: {count} Vorschlag übernommen. Gesprächsprotokolle und gemeinsame Quellen bleiben erhalten."
             else:
                 review_id = int(review_status.group(1)) if review_status.group(1) else None
                 review = await asyncio.to_thread(get_review, authed_user_id, review_id)
                 if review is None:
                     reply = "Keine passende Neuanalyse gefunden."
                 else:
-                    review_id, days, status, checked, error, model_name, proposals = review
+                    review_id, days, status, checked, error, model_name, version, proposals = review
                     labels = {"queued": "wartet", "running": "läuft", "completed": "fertig", "applied": "angewendet", "failed": "fehlgeschlagen"}
                     device = os.environ.get("ICE_BACKGROUND_DEVICE", "cpu")
                     model_label = "Hauptmodell" if model_name == "main" else (
@@ -1695,6 +1696,8 @@ async def chat_completion(
                     if error:
                         reply += f"\n{'Hinweis' if status == 'completed' else 'Fehler'}: {error}"
                     if status == "completed":
+                        if version != 1:
+                            reply += "\nDiese alte Vorschau ist nicht mehr anwendbar. Bitte erneut analysieren."
                         if not proposals:
                             reply += (
                                 "\nKeine gültigen Änderungen vorgeschlagen. Das bestätigt nicht, dass alle Erinnerungen korrekt sind. "
@@ -1703,13 +1706,15 @@ async def chat_completion(
                             )
                         else:
                             for (action, source, memory_id, content, proposed, reason, evidence, category,
-                                 temporal, ttl_hours, relation_name, relation_type) in proposals:
+                                 temporal, ttl_hours, relation_name, relation_type, candidate_id) in proposals:
                                 title = {
-                                    "delete": "Entfernen", "replace": "Verfeinern", "add": "Neu",
+                                    "delete": "Manuell prüfen (möglicherweise entfernen)", "replace": "Verfeinern", "add": "Neu",
                                     "unlink": "Verknüpfung entfernen", "move_to_relation": "Zu Beziehung verschieben",
                                 }[action]
                                 kind = "persönliche Erinnerung" if source in {"user_memory", "memory_knowledge_link"} else "Beziehungserinnerung"
-                                reply += f"\n\n**{title} ({kind}):** {content if action != 'add' else proposed}"
+                                reply += f"\n\n**Vorschlag #{candidate_id} – {title} ({kind}):** {content if action != 'add' else proposed}"
+                                if action == "delete":
+                                    reply += f"\nErinnerungs-ID: {memory_id} ({source}); nur manuell prüfbar."
                                 if action in {"replace", "move_to_relation"}:
                                     reply += f"\n→ {proposed}"
                                     if action == "move_to_relation":
@@ -1719,10 +1724,12 @@ async def chat_completion(
                                     reply += f"\nKategorie: {category}; {temporal}{duration}"
                                 label = "Artikel" if action == "unlink" else "Beleg"
                                 reply += f"\nGrund: {reason}\n{label}: „{evidence}“"
-                            reply += (
-                                f"\n\nMit `Analyse anwenden {review_id}` bestätigst du **alle** Vorschläge. "
-                                "Dabei werden entfernte Erinnerungen endgültig gelöscht; Quellen und Gespräche bleiben erhalten."
-                            )
+                            if version == 1:
+                                reply += (
+                                    f"\n\nPrüfe jeden Vorschlag und Beleg einzeln. Mit `Analyse anwenden {review_id} <Vorschlag-ID>` "
+                                    "bestätigst du nur diesen Vorschlag. Löschhinweise können nur unter „Erinnerungen / Wiki“ manuell umgesetzt werden. "
+                                    "Ein fehlender Beleg beweist keinen Fehler."
+                                )
             return ChatCompletionResponse(
                 model=request.model,
                 choices=[ChatCompletionChoice(message=ChatMessage(role="assistant", content=reply))],
@@ -1798,7 +1805,7 @@ async def chat_completion(
             "  `informiere dich umfassend über <Thema>` – größere Recherche starten",
             "  `Statistik` – eigene Erinnerungen und Rechercheaufträge anzeigen",
             "  `analysiere die letzten 2 Tage neu` – Analyse mit kleinem GPU-Modell; für das Hauptmodell `neu mit Hauptmodell`",
-            "  `Analyse Status` – Vorschläge anzeigen; `Analyse anwenden <ID>` – alle bestätigen",
+            "  `Analyse Status` – Vorschläge anzeigen; `Analyse anwenden <Analyse-ID> <Vorschlag-ID>` – einzeln bestätigen",
         ]
         if is_admin:
             help_lines += ["", "**Administrator-Befehle:**"]
