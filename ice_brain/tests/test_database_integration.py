@@ -294,12 +294,12 @@ class DatabaseIntegrationTests(unittest.TestCase):
         self.assertIn("Neuanalyse #", result.json()["choices"][0]["message"]["content"])
         manager = types.SimpleNamespace(is_ready=lambda role: True)
         outputs = [
-            {"action": "replace", "proposed": "Mag Kräutertee", "category": "preference", "reason": "Präzisierung", "evidence": "Ich mag Kräutertee"},
-            {"action": "replace", "proposed": "Hat Espresso getrunken", "category": "experience", "reason": "Erlebnis", "evidence": "Ich trinke gerade einen Espresso"},
+            {"action": "replace", "proposed": "Mag Kräutertee", "category": "preference", "temporal": "permanent", "ttl_hours": None, "reason": "Präzisierung", "evidence": "Ich mag Kräutertee"},
+            {"action": "replace", "proposed": "Trinkt gerade Espresso", "category": "activity", "temporal": "current", "ttl_hours": 8, "reason": "Aktuelle Handlung", "evidence": "Ich trinke gerade einen Espresso"},
             {"action": "keep"},
-            {"action": "delete", "reason": "Widersprochen", "evidence": "ich mag keinen Kaffee"},
+            {"action": "delete", "temporal": "past", "ttl_hours": None, "reason": "Widersprochen", "evidence": "ich mag keinen Kaffee"},
             {"action": "unlink", "reason": "Nicht zum Hobby passend"},
-            [{"content": "Mag Achterbahnen", "category": "hobby", "evidence": "ich mag Achterbahnen"}],
+            [{"content": "Mag Achterbahnen", "category": "hobby", "temporal": "permanent", "ttl_hours": None, "evidence": "ich mag Achterbahnen"}],
         ]
         with patch("workers.review._json_response", side_effect=outputs) as review_response:
             self.assertTrue(run_next_review(manager))
@@ -307,8 +307,10 @@ class DatabaseIntegrationTests(unittest.TestCase):
         payload["messages"] = [{"role": "user", "content": "Analyse Status"}]
         preview = self.client.post("/v1/chat/completions", json=payload).json()["choices"][0]["message"]["content"]
         self.assertIn("Mag Kräutertee", preview)
-        self.assertIn("dauerhaft, ohne Ablaufdatum", preview)
+        self.assertIn("preference; permanent; ohne Ablaufdatum", preview)
+        self.assertIn("activity; current; läuft in 8 Stunden ab", preview)
         self.assertIn("Mag Achterbahnen", preview)
+        self.assertIn("hobby; permanent; ohne Ablaufdatum", preview)
         self.assertIn("Verknüpfung entfernen", preview)
         self.assertIn("Unpassend", preview)
         self.assertIn("Analyse anwenden", preview)
@@ -350,7 +352,7 @@ class DatabaseIntegrationTests(unittest.TestCase):
         with get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT content FROM user_memory WHERE user_id = 'reviewer' ORDER BY content")
-            self.assertEqual([row[0] for row in cursor.fetchall()], ["Europe/Berlin", "Geschützte Erinnerung", "Hat Espresso getrunken", "Mag Achterbahnen", "Mag Kräutertee", "Mag Züge"])
+            self.assertEqual([row[0] for row in cursor.fetchall()], ["Europe/Berlin", "Geschützte Erinnerung", "Mag Achterbahnen", "Mag Kräutertee", "Mag Züge", "Trinkt gerade Espresso"])
             cursor.execute("SELECT COUNT(*) FROM conversation_log WHERE user_id = 'reviewer'")
             self.assertEqual(cursor.fetchone()[0], 1)
             cursor.execute("SELECT COUNT(*) FROM memory_knowledge_link WHERE memory_id = %s", (memory_id,))
@@ -364,7 +366,9 @@ class DatabaseIntegrationTests(unittest.TestCase):
             cursor.execute("SELECT category, temporal, expires_at FROM user_memory WHERE id = %s", (memory_id,))
             self.assertEqual(cursor.fetchone(), ("preference", "permanent", None))
             cursor.execute("SELECT category, temporal, expires_at FROM user_memory WHERE id = %s", (espresso_id,))
-            self.assertEqual(cursor.fetchone(), ("experience", "permanent", None))
+            espresso = cursor.fetchone()
+            self.assertEqual(espresso[:2], ("activity", "current"))
+            self.assertIsNotNone(espresso[2])
             cursor.close()
 
     def test_review_can_use_the_main_model_on_request(self):
@@ -388,6 +392,106 @@ class DatabaseIntegrationTests(unittest.TestCase):
         self.assertIs(response.call_args.args[0], main_manager)
         job = get_review("main-reviewer", job_id)
         self.assertEqual((job[2], job[5]), ("completed", "main"))
+
+    def test_review_moves_a_named_third_party_fact_to_relation_memory(self):
+        from db.connection import get_connection
+        from db.review import apply_review, create_review, get_review
+        from db.users import create_user
+        from workers.review import run_next_review
+
+        user_id = create_user("relation-reviewer")
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO conversation_log (user_id, role, content) VALUES "
+                "(%s, 'user', 'Andrea Kaiser hat sogar 3 Brüder'), "
+                "(%s, 'user', 'Ich habe mich vertan, meine Bekannte hat 4 Brüder')",
+                (user_id, user_id),
+            )
+            cursor.execute(
+                "INSERT INTO user_memory (user_id, category, content, temporal) "
+                "VALUES (%s, 'relationship', 'Andrea Kaiser hat sogar 3 Brüder', 'permanent')",
+                (user_id,),
+            )
+            conn.commit()
+            cursor.close()
+        job_id = create_review(user_id, 2)
+        manager = types.SimpleNamespace(is_ready=lambda role: True)
+        outputs = [
+            {
+                "action": "move_to_relation", "proposed": "Andrea Kaiser hat 4 Brüder",
+                "category": "relationship", "temporal": "permanent", "ttl_hours": None,
+                "relation_name": "Andrea Kaiser", "relation_type": "acquaintance",
+                "reason": "Die Nutzerin korrigiert die Anzahl.", "evidence": "meine Bekannte hat 4 Brüder",
+            },
+            [],
+        ]
+        with patch("workers.review._json_response", side_effect=outputs):
+            self.assertTrue(run_next_review(manager))
+        preview = get_review(user_id, job_id)
+        self.assertEqual(preview[-1][0][0], "move_to_relation")
+        self.assertEqual(apply_review(user_id, job_id), 1)
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT COUNT(*) FROM user_memory WHERE user_id = %s AND content LIKE '%Brüder'", (user_id,))
+            self.assertEqual(cursor.fetchone()[0], 0)
+            cursor.execute(
+                "SELECT rm.content FROM relation_memory rm JOIN relations r ON r.id = rm.relation_id "
+                "WHERE r.user_id = %s AND r.name = 'Andrea Kaiser'",
+                (user_id,),
+            )
+            self.assertEqual(cursor.fetchall(), [("Andrea Kaiser hat 4 Brüder",)])
+            cursor.close()
+
+    def test_confirmed_location_correction_is_geocoded_from_the_exact_city(self):
+        from db.connection import get_connection
+        from db.review import apply_review, create_review
+        from db.users import create_user
+
+        user_id = create_user("location-reviewer")
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO user_memory (user_id, category, content, temporal) "
+                "VALUES (%s, 'location', 'Das ist in der Nähe von Duisburg. (📍 51.4350, 6.7596)', 'permanent')",
+                (user_id,),
+            )
+            memory_id = cursor.lastrowid
+            cursor.execute("SELECT updated_at FROM user_memory WHERE id = %s", (memory_id,))
+            updated_at = cursor.fetchone()[0]
+            conn.commit()
+            cursor.close()
+        job_id = create_review(user_id, 2)
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("UPDATE review_jobs SET status = 'completed' WHERE id = %s", (job_id,))
+            cursor.execute(
+                "INSERT INTO review_candidates "
+                "(job_id, source, action, memory_id, content, proposed_content, category, temporal, "
+                "evidence, memory_updated_at, reason) "
+                "VALUES (%s, 'user_memory', 'replace', %s, %s, 'Wohnt in Dinslaken', 'location', "
+                "'permanent', 'Dinslaken statt Duisburg', %s, 'Korrektur des Wohnorts')",
+                (job_id, memory_id, "Das ist in der Nähe von Duisburg. (📍 51.4350, 6.7596)", updated_at),
+            )
+            conn.commit()
+            cursor.close()
+        with patch(
+            "tools.geocoding.geocode",
+            return_value={
+                "lat": 51.5672, "lon": 6.7331,
+                "display_name": "Dinslaken, Nordrhein-Westfalen, Deutschland",
+            },
+        ) as geocode:
+            self.assertEqual(apply_review(user_id, job_id), 1)
+        geocode.assert_called_once_with("Dinslaken")
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT content FROM user_memory WHERE id = %s", (memory_id,))
+            corrected = cursor.fetchone()[0]
+            self.assertIn("Dinslaken, Nordrhein-Westfalen", corrected)
+            self.assertIn("📍 51.5672, 6.7331", corrected)
+            self.assertNotIn("Duisburg", corrected)
+            cursor.close()
 
     def test_review_does_not_extract_facts_from_a_puzzle_without_self_disclosure(self):
         from workers.review import _proposals

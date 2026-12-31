@@ -13,7 +13,14 @@ MAX_MEMORIES = 80
 MAX_MESSAGES = 100
 MAX_TEXT = 12000
 MAX_LINKS = 100
-_CATEGORIES = {"personal", "preference", "hobby", "relationship", "experience"}
+_CATEGORIES = {
+    "personal", "preference", "hobby", "relationship", "experience",
+    "activity", "mood", "plan", "topic", "location",
+}
+_RELATION_CATEGORIES = _CATEGORIES - {"location"}
+_RELATION_TYPES = {"partner", "friend", "family", "colleague", "acquaintance", "other"}
+_TEMPORAL = {"permanent", "current", "past"}
+_MAX_TTL_HOURS = 168
 
 
 def requeue_interrupted_reviews() -> None:
@@ -127,27 +134,33 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
             "Prüfe diese gespeicherte Erinnerung ausschließlich anhand der Nutzernachrichten. "
             "Nur bei eindeutigen Belegen schlage delete oder replace vor; sonst keep. "
             "Niemals aus dem Kontext Tatsachen erfinden. "
+            "Wenn die Erinnerung eine eindeutig benannte andere Person beschreibt und fälschlich in user_memory liegt, "
+            "schlage move_to_relation vor und liefere deren Namen, relation_type und einen Fakt mit Namen. "
+            "Familienangaben wie die Anzahl von Geschwistern einer anderen Person gehören in relation_memory, nie in user_memory. "
             "Eine bloße Erwähnung eines Themas oder eine Frage wie 'Kennst du die PDC?' "
             "belegt nicht, dass der Benutzer das Thema mag, besitzt oder ausübt. "
             "Wenn eine Erinnerung nur so einer Frage zugeordnet ist, schlage delete vor. "
-            "Gib nur JSON zurück: {\"action\":\"keep|delete|replace\","
+            "Gib nur JSON zurück: {\"action\":\"keep|delete|replace|move_to_relation\","
             "\"proposed\":\"neuer vollständiger Fakt oder leer\","
-            "\"category\":\"hobby|preference|experience oder leer\","
+            "\"category\":\"Kategorie oder leer\","
+            "\"temporal\":\"permanent|current|past\","
+            "\"ttl_hours\":8,"
+            "\"relation_name\":\"Name oder leer\","
+            "\"relation_type\":\"partner|friend|family|colleague|acquaintance|other oder leer\","
             "\"reason\":\"kurze Begründung\",\"evidence\":\"exaktes Zitat aus einer Nutzernachricht\"}. "
-            "Prüfe auch Kategorie und zeitliche Einordnung: eine ausdrücklich gern ausgeübte Aktivität "
-            "ist eine dauerhafte Vorliebe, selbst wenn die alte Erinnerung nur eine Frage oder current ist. "
-            "Beispiel: 'ich fahre gerne Achterbahn' -> replace, 'Fährt gerne Achterbahn', hobby. "
-            "Ein einmaliges Erlebnis kann als vergangene Tatsache dauerhaft aufgehoben werden: "
-            "'Ich trinke gerade einen Espresso' -> replace, 'Hat Espresso getrunken', experience. "
-            "Daraus darfst du weder eine Vorliebe noch eine Gewohnheit ableiten. "
-            "Kategorie nur bei einem eindeutig belegten dauerhaften Fakt angeben; sonst leer lassen. "
-            "Damit wird diese Erinnerung nach Bestätigung dauerhaft gespeichert. "
+            "Prüfe Kategorie UND Zeit: Eine gerade laufende Handlung ist activity/current mit ttl_hours=8, "
+            "z.B. 'Ich trinke gerade Espresso' -> 'Trinkt gerade Espresso'. "
+            "Eine ausdrücklich allgemeine, dauerhafte Gewohnheit/Vorliebe wie 'Ich trinke Espresso' ist preference/permanent. "
+            "Leite aus einem einmaligen Ereignis keine Gewohnheit ab. Hobbys und ausdrücklich gern ausgeübte Aktivitäten "
+            "sind permanent. Bei permanent oder past ist ttl_hours null; bei current ttl_hours muss 1 bis 168 sein. "
+            "Setze ttl_hours niemals, wenn die Nachricht keine begrenzte aktuelle Handlung belegt. "
+            "Nur bei einem eindeutig belegten Fakt ändern; sonst keep. "
             f"\nErinnerung: {json.dumps(content, ensure_ascii=False)}"
             f"\nBisherige Kategorie: {category}; zeitlich: {temporal}."
             f"\nAblaufdatum: {expires_at or 'keines'}."
             f"\nWeitere Erinnerungen: {existing}\nNutzernachrichten: {context}",
             lambda value: isinstance(value, dict) and isinstance(value.get("action"), str)
-            and value["action"] in {"keep", "delete", "replace"},
+            and value["action"] in {"keep", "delete", "replace", "move_to_relation"},
             "Das ausgewählte Modell hat eine ungültige Analyse geliefert.",
         )
         action = result["action"]
@@ -157,20 +170,49 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
         reason = result.get("reason", "")
         proposed = result.get("proposed", "")
         new_category = result.get("category")
-        if new_category not in ("hobby", "preference", "experience") or source != "user_memory":
+        if new_category not in _CATEGORIES:
             new_category = None
+        temporal = result.get("temporal")
+        ttl_hours = result.get("ttl_hours")
+        if temporal not in _TEMPORAL:
+            continue
+        if temporal == "current":
+            if not isinstance(ttl_hours, int) or isinstance(ttl_hours, bool) or not 1 <= ttl_hours <= _MAX_TTL_HOURS:
+                continue
+        elif ttl_hours is not None:
+            continue
+        relation_name = result.get("relation_name")
+        relation_type = result.get("relation_type")
+        if action == "move_to_relation":
+            all_messages = "\n".join(messages)
+            if (
+                source != "user_memory"
+                or not isinstance(relation_name, str)
+                or not relation_name.strip()
+                or len(relation_name) > 128
+                or relation_name.casefold() not in all_messages.casefold()
+                or relation_type not in _RELATION_TYPES
+                or new_category not in _RELATION_CATEGORIES
+            ):
+                continue
+            relation_name = relation_name.strip()
+        else:
+            relation_name = None
+            relation_type = None
         if not isinstance(evidence, str) or not evidence.strip() or len(evidence) > 1000 or not any(evidence in m for m in messages):
             continue
         if not isinstance(reason, str) or not reason.strip() or len(reason) > 500:
             continue
-        if action == "replace" and (
+        if action in {"replace", "move_to_relation"} and (
             not isinstance(proposed, str) or not proposed.strip()
             or len(proposed) > 500
-            or (proposed.strip() == content and (not new_category or (new_category == category and temporal == "permanent")))
+            or (action == "replace" and proposed.strip() == content and not new_category and temporal == row[5])
         ):
             continue
-        output.append((source, action, memory_id, None, content, proposed.strip() if action == "replace" else None,
-                       new_category if action == "replace" else None, evidence, updated_at, reason.strip()))
+        output.append((source, action, memory_id, None, content,
+                       proposed.strip() if action in {"replace", "move_to_relation"} else None,
+                       new_category if action in {"replace", "move_to_relation"} else None, evidence,
+                       updated_at, reason.strip(), temporal, ttl_hours, relation_name, relation_type))
 
     changed = {(row[0], row[2]) for row in output}
     for source, memory_id, content, updated_at, cache_id, title, summary in links:
@@ -206,7 +248,7 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
                     warnings.append("Eine Recherche-Verknüpfung konnte nicht geprüft werden und bleibt unverändert.")
                 continue
             output.append((source, "unlink", memory_id, cache_id, content, article,
-                           None, article, updated_at, reason.strip()))
+                           None, article, updated_at, reason.strip(), None, None, None, None))
 
     for message in messages:
         if not has_explicit_self_disclosure(message):
@@ -216,14 +258,14 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
             "Extrahiere höchstens drei ausdrücklich vom Benutzer über sich selbst genannte neue Fakten. "
             "Beachte jeden Satz, auch Aussagen innerhalb einer Frage. "
             "Dauerhafte Vorlieben und Hobbys als hobby oder preference speichern. "
-            "Eine einmalige Handlung darf als vergangenes Erlebnis in experience gespeichert werden: "
-            "'Ich trinke gerade einen Espresso' ergibt 'Hat Espresso getrunken', nicht 'Trinkt gerne Espresso' "
-            "und keine Behauptung über eine Gewohnheit oder die Gegenwart. "
+            "Eine gerade laufende Handlung als activity/current mit ttl_hours=8 speichern, "
+            "'Ich trinke gerade einen Espresso' ergibt 'Trinkt gerade Espresso'. "
+            "Eine ausdrücklich allgemeine Gewohnheit wie 'Ich trinke Espresso' ist preference/permanent. "
             "Keine Fakten über andere Personen, keine Vermutungen. "
-            "Eine nur aktuelle Erinnerung ersetzt kein dauerhaftes Erlebnis. "
             "Nicht erneut vorschlagen, was bereits dauerhaft gespeichert ist oder als Änderung vorgeschlagen wurde. "
             "Gib nur ein JSON-Array zurück, z.B. [{\"content\":\"Mag Tee\","
-            "\"category\":\"preference\",\"evidence\":\"Ich mag Tee\"}]; "
+            "\"category\":\"preference\",\"temporal\":\"permanent\",\"ttl_hours\":null,"
+            "\"evidence\":\"Ich mag Tee\"}]; "
             "wenn keine neuen Fakten vorhanden sind, gib [] aus. "
             f"\nBereits gespeicherte Fakten: {existing}"
             f"\nVorgeschlagene Änderungen: {json.dumps([row[5] for row in output if row[1] in {'add', 'replace'}], ensure_ascii=False)}"
@@ -237,7 +279,14 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
             fact, category, evidence = item.get("content"), item.get("category"), item.get("evidence")
             if not isinstance(fact, str) or not fact.strip() or len(fact) > 500:
                 continue
-            if not isinstance(category, str) or category not in _CATEGORIES or not isinstance(evidence, str) or not evidence.strip() or len(evidence) > 1000:
+            temporal = item.get("temporal")
+            ttl_hours = item.get("ttl_hours")
+            if not isinstance(category, str) or category not in _CATEGORIES or temporal not in _TEMPORAL or not isinstance(evidence, str) or not evidence.strip() or len(evidence) > 1000:
+                continue
+            if temporal == "current":
+                if not isinstance(ttl_hours, int) or isinstance(ttl_hours, bool) or not 1 <= ttl_hours <= _MAX_TTL_HOURS:
+                    continue
+            elif ttl_hours is not None:
                 continue
             if evidence not in message:
                 continue
@@ -246,7 +295,8 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
                 continue
             if any(row[1] in {"add", "replace"} and row[5].casefold() == fact.casefold() for row in output):
                 continue
-            output.append(("user_memory", "add", None, None, "", fact, category, evidence, None, "Neu aus dem Gespräch extrahiert"))
+            output.append(("user_memory", "add", None, None, "", fact, category, evidence, None,
+                           "Neu aus dem Gespräch extrahiert", temporal, ttl_hours, None, None))
     from db.memory import _explicit_favorite_facts
     for message in messages:
         for fact, evidence in _explicit_favorite_facts(message):
@@ -257,7 +307,7 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
             if any(row[1] in {"add", "replace"} and row[5].casefold() == fact.casefold() for row in output):
                 continue
             output.append(("user_memory", "add", None, None, "", fact, "preference", evidence, None,
-                           "Ausdrücklich genannte Favoriten"))
+                           "Ausdrücklich genannte Favoriten", "permanent", None, None, None))
     return output
 
 
@@ -282,8 +332,9 @@ def run_next_review(manager, main_manager=None) -> bool:
             for candidate in candidates:
                 cursor.execute(
                     "INSERT INTO review_candidates "
-                    "(job_id, source, action, memory_id, cache_id, content, proposed_content, category, evidence, memory_updated_at, reason) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    "(job_id, source, action, memory_id, cache_id, content, proposed_content, category, evidence, "
+                    "memory_updated_at, reason, temporal, ttl_hours, relation_name, relation_type) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                     (job_id, *candidate),
                 )
             cursor.execute(

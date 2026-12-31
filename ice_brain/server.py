@@ -1690,14 +1690,21 @@ async def chat_completion(
                         if not proposals:
                             reply += "\nKeine Änderungen vorgeschlagen."
                         else:
-                            for action, source, memory_id, content, proposed, reason, evidence, category in proposals:
-                                title = {"delete": "Entfernen", "replace": "Verfeinern", "add": "Neu", "unlink": "Verknüpfung entfernen"}[action]
+                            for (action, source, memory_id, content, proposed, reason, evidence, category,
+                                 temporal, ttl_hours, relation_name, relation_type) in proposals:
+                                title = {
+                                    "delete": "Entfernen", "replace": "Verfeinern", "add": "Neu",
+                                    "unlink": "Verknüpfung entfernen", "move_to_relation": "Zu Beziehung verschieben",
+                                }[action]
                                 kind = "persönliche Erinnerung" if source in {"user_memory", "memory_knowledge_link"} else "Beziehungserinnerung"
                                 reply += f"\n\n**{title} ({kind}):** {content if action != 'add' else proposed}"
-                                if action == "replace":
+                                if action in {"replace", "move_to_relation"}:
                                     reply += f"\n→ {proposed}"
-                                    if category:
-                                        reply += f"\nKategorie: {category}; dauerhaft, ohne Ablaufdatum"
+                                    if action == "move_to_relation":
+                                        reply += f"\nBeziehung: {relation_name} ({relation_type})"
+                                if action in {"add", "replace", "move_to_relation"} and category and temporal:
+                                    duration = f"; läuft in {ttl_hours} Stunden ab" if ttl_hours else "; ohne Ablaufdatum"
+                                    reply += f"\nKategorie: {category}; {temporal}{duration}"
                                 label = "Artikel" if action == "unlink" else "Beleg"
                                 reply += f"\nGrund: {reason}\n{label}: „{evidence}“"
                             reply += (

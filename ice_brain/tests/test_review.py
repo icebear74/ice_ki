@@ -13,13 +13,17 @@ class ReviewTests(unittest.TestCase):
         manager = Mock()
         manager.chat_completion.side_effect = [
             json.dumps({"action": "replace", "proposed": "Mag Kräutertee",
+                        "category": "preference", "temporal": "permanent", "ttl_hours": None,
                         "reason": "Präzisierung", "evidence": "Ich mag Kräutertee"}),
             json.dumps([
-                {"content": "Mag Kräutertee", "category": "preference", "evidence": "Ich mag Kräutertee"},
-                {"content": "Mag Kaffee", "category": "preference", "evidence": "Ich mag Kaffee"},
+                {"content": "Mag Kräutertee", "category": "preference", "temporal": "permanent",
+                 "ttl_hours": None, "evidence": "Ich mag Kräutertee"},
+                {"content": "Mag Kaffee", "category": "preference", "temporal": "permanent",
+                 "ttl_hours": None, "evidence": "Ich mag Kaffee"},
             ]),
             json.dumps([
-                {"content": "Mag Achterbahnen", "category": "hobby", "evidence": "Ich mag Achterbahnen"},
+                {"content": "Mag Achterbahnen", "category": "hobby", "temporal": "permanent",
+                 "ttl_hours": None, "evidence": "Ich mag Achterbahnen"},
             ]),
         ]
         result = review._proposals(manager, ["Ich mag Kräutertee", "Ich mag Achterbahnen"], [
@@ -67,6 +71,7 @@ class ReviewTests(unittest.TestCase):
         manager.chat_completion.side_effect = [
             json.dumps({"action": "replace", "proposed": "Fährt gerne Achterbahn",
                         "category": "hobby", "reason": "Dauerhafte Vorliebe",
+                        "temporal": "permanent", "ttl_hours": None,
                         "evidence": "ich fahre gerne Achterbahn"}),
             "[]",
         ]
@@ -79,11 +84,13 @@ class ReviewTests(unittest.TestCase):
     def test_review_repairs_temporary_memories_and_preserves_one_time_experience(self):
         manager = Mock()
         manager.chat_completion.side_effect = [
-            json.dumps({"action": "replace", "proposed": "Hat Espresso getrunken",
-                        "category": "experience", "reason": "Vergangenes Erlebnis",
+            json.dumps({"action": "replace", "proposed": "Trinkt gerade Espresso",
+                        "category": "activity", "temporal": "current", "ttl_hours": 8,
+                        "reason": "Aktuelle Handlung",
                         "evidence": "Ich trinke grade einen espresso"}),
             json.dumps({"action": "replace", "proposed": "Fährt gerne Achterbahn",
-                        "category": "hobby", "reason": "Dauerhafte Vorliebe",
+                        "category": "hobby", "temporal": "permanent", "ttl_hours": None,
+                        "reason": "Dauerhafte Vorliebe",
                         "evidence": "ich gerne Achterbahn fahre"}),
             '{"action":"keep"}',
             "[]", "[]",
@@ -97,9 +104,10 @@ class ReviewTests(unittest.TestCase):
             ("user_memory", 5, "Lieblingsachterbahnen sind Taron und Voltron", "2026-01-01", "preference", "permanent"),
         ])
         self.assertEqual([(r[1], r[5], r[6]) for r in result], [
-            ("replace", "Hat Espresso getrunken", "experience"),
+            ("replace", "Trinkt gerade Espresso", "activity"),
             ("replace", "Fährt gerne Achterbahn", "hobby"),
         ])
+        self.assertEqual([(r[10], r[11]) for r in result], [("current", 8), ("permanent", None)])
         self.assertEqual(manager.chat_completion.call_count, 5)
 
 

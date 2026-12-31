@@ -201,6 +201,10 @@ _EXTRA_COLUMNS: list[tuple[str, str, str]] = [
         "model_name",
         "VARCHAR(16) NOT NULL DEFAULT 'cpu'",
     ),
+    ("review_candidates", "temporal", "VARCHAR(16) NULL"),
+    ("review_candidates", "ttl_hours", "SMALLINT NULL"),
+    ("review_candidates", "relation_name", "VARCHAR(128) NULL"),
+    ("review_candidates", "relation_type", "VARCHAR(32) NULL"),
 ]
 
 
@@ -257,6 +261,27 @@ def _ensure_extra_columns(pool: mysql.connector.pooling.MySQLConnectionPool, db_
         conn.close()
 
 
+def _ensure_review_candidate_actions(pool: mysql.connector.pooling.MySQLConnectionPool, db_name: str) -> None:
+    conn = pool.get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT COLUMN_TYPE FROM information_schema.COLUMNS "
+            "WHERE TABLE_SCHEMA = %s AND TABLE_NAME = 'review_candidates' AND COLUMN_NAME = 'action'",
+            (db_name,),
+        )
+        row = cursor.fetchone()
+        if row and "move_to_relation" not in row[0]:
+            cursor.execute(
+                "ALTER TABLE review_candidates MODIFY action "
+                "ENUM('delete', 'replace', 'add', 'unlink', 'move_to_relation') NOT NULL"
+            )
+            conn.commit()
+        cursor.close()
+    finally:
+        conn.close()
+
+
 def init_db() -> None:
     """Initialise the global connection pool and run schema if needed.
 
@@ -284,6 +309,7 @@ def init_db() -> None:
     # Always run migrations (idempotent) – adds missing columns to existing tables.
     _ensure_embedding_columns(pool, cfg["database"])
     _ensure_extra_columns(pool, cfg["database"])
+    _ensure_review_candidate_actions(pool, cfg["database"])
     _pool = pool
 
 

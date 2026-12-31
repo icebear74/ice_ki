@@ -38,7 +38,8 @@ def get_review(user_id: str, job_id: int | None = None) -> tuple | None:
             cursor.close()
             return None
         cursor.execute(
-            "SELECT action, source, memory_id, content, proposed_content, reason, evidence, category "
+            "SELECT action, source, memory_id, content, proposed_content, reason, evidence, category, "
+            "temporal, ttl_hours, relation_name, relation_type "
             "FROM review_candidates WHERE job_id = %s ORDER BY id",
             (job[0],),
         )
@@ -49,6 +50,14 @@ def get_review(user_id: str, job_id: int | None = None) -> tuple | None:
 
 def apply_review(user_id: str, job_id: int) -> int:
     """Atomically apply unchanged, user-owned candidates after confirmation."""
+    user_categories = {
+        "personal", "preference", "hobby", "relationship", "experience",
+        "activity", "mood", "plan", "topic", "location",
+    }
+    relation_categories = user_categories - {"location"}
+    relation_types = {"partner", "friend", "family", "colleague", "acquaintance", "other"}
+    locations_to_geocode = []
+
     with get_connection() as conn:
         cursor = conn.cursor()
         try:
@@ -60,13 +69,15 @@ def apply_review(user_id: str, job_id: int) -> int:
             if not row or row[0] != "completed":
                 raise ValueError("Die abgeschlossene Vorschau wurde nicht gefunden oder bereits angewendet.")
             cursor.execute(
-                "SELECT action, source, memory_id, cache_id, content, memory_updated_at, proposed_content, category "
+                "SELECT action, source, memory_id, cache_id, content, memory_updated_at, proposed_content, "
+                "category, temporal, ttl_hours, relation_name, relation_type "
                 "FROM review_candidates WHERE job_id = %s ORDER BY id",
                 (job_id,),
             )
             candidates = cursor.fetchall()
-            for action, source, memory_id, cache_id, content, updated_at, proposed, category in candidates:
-                if action not in {"add", "delete", "replace", "unlink"}:
+            for (action, source, memory_id, cache_id, content, updated_at, proposed, category,
+                 temporal, ttl_hours, relation_name, relation_type) in candidates:
+                if action not in {"add", "delete", "replace", "unlink", "move_to_relation"}:
                     raise ValueError("Die Vorschau enthält eine unbekannte Aktion.")
                 if action == "unlink":
                     if source == "memory_knowledge_link":
@@ -91,19 +102,46 @@ def apply_review(user_id: str, job_id: int) -> int:
                         raise ValueError("Eine Recherche-Verknüpfung wurde inzwischen geändert oder gelöscht. Bitte erneut analysieren.")
                     continue
                 if action == "add":
-                    if source != "user_memory" or category not in {"personal", "preference", "hobby", "relationship", "experience"} or not proposed:
+                    allowed_categories = user_categories if source == "user_memory" else relation_categories
+                    if (
+                        source not in {"user_memory", "relation_memory"}
+                        or category not in allowed_categories
+                        or not proposed
+                        or temporal not in {"permanent", "current", "past"}
+                        or (temporal == "current" and (ttl_hours is None or not 1 <= ttl_hours <= 168))
+                        or (temporal != "current" and ttl_hours is not None)
+                    ):
                         raise ValueError("Die Vorschau enthält einen ungültigen neuen Fakt.")
-                    cursor.execute(
-                        "SELECT id FROM user_memory WHERE user_id = %s AND BINARY content = BINARY %s LIMIT 1",
-                        (user_id, proposed),
-                    )
-                    if cursor.fetchone():
-                        raise ValueError("Ein vorgeschlagener neuer Fakt existiert bereits. Bitte erneut analysieren.")
+                    if source == "user_memory":
+                        cursor.execute(
+                            "SELECT id FROM user_memory WHERE user_id = %s AND BINARY content = BINARY %s LIMIT 1",
+                            (user_id, proposed),
+                        )
+                        if cursor.fetchone():
+                            raise ValueError("Ein vorgeschlagener neuer Fakt existiert bereits. Bitte erneut analysieren.")
+                    elif not relation_name or len(relation_name) > 128 or relation_type not in relation_types:
+                        raise ValueError("Die Vorschau enthält eine ungültige Beziehung.")
                     continue
-                if action == "replace" and not proposed:
+                if action == "move_to_relation" and (
+                    source != "user_memory"
+                    or not proposed
+                    or not relation_name
+                    or len(relation_name) > 128
+                    or relation_type not in relation_types
+                    or category not in relation_categories
+                    or temporal not in {"permanent", "current", "past"}
+                    or (temporal == "current" and (ttl_hours is None or not 1 <= ttl_hours <= 168))
+                    or (temporal != "current" and ttl_hours is not None)
+                ):
+                    raise ValueError("Die Vorschau enthält eine ungültige Beziehungszuordnung.")
+                if action == "replace" and (
+                    not proposed
+                    or category not in (user_categories if source == "user_memory" else relation_categories)
+                    or temporal not in {"permanent", "current", "past"}
+                    or (temporal == "current" and (ttl_hours is None or not 1 <= ttl_hours <= 168))
+                    or (temporal != "current" and ttl_hours is not None)
+                ):
                     raise ValueError("Die Vorschau enthält eine ungültige Änderung.")
-                if action == "replace" and category is not None and (source != "user_memory" or category not in {"hobby", "preference", "experience"}):
-                    raise ValueError("Die Vorschau enthält eine ungültige Kategorie.")
                 if source == "user_memory":
                     cursor.execute(
                         "SELECT content, updated_at FROM user_memory WHERE id = %s AND user_id = %s "
@@ -122,7 +160,9 @@ def apply_review(user_id: str, job_id: int) -> int:
                 current = cursor.fetchone()
                 if not current or current[0] != content or current[1] != updated_at:
                     raise ValueError("Eine Erinnerung wurde inzwischen geändert oder gelöscht. Bitte erneut analysieren.")
-            for action, source, memory_id, cache_id, _, _, proposed, category in candidates:
+
+            for (action, source, memory_id, cache_id, _, _, proposed, category,
+                 temporal, ttl_hours, relation_name, relation_type) in candidates:
                 if action == "delete" and source == "user_memory":
                     cursor.execute("DELETE FROM user_memory WHERE id = %s AND user_id = %s", (memory_id, user_id))
                 elif action == "delete":
@@ -134,41 +174,113 @@ def apply_review(user_id: str, job_id: int) -> int:
                 elif action == "unlink":
                     table = "memory_knowledge_link" if source == "memory_knowledge_link" else "relation_knowledge_link"
                     cursor.execute(f"DELETE FROM {table} WHERE memory_id = %s AND cache_id = %s", (memory_id, cache_id))
+                elif action in {"add", "move_to_relation"}:
+                    if action == "move_to_relation":
+                        cursor.execute(
+                            "SELECT id FROM relations WHERE user_id = %s AND LOWER(name) = LOWER(%s) "
+                            "ORDER BY id LIMIT 1 FOR UPDATE",
+                            (user_id, relation_name),
+                        )
+                        relation = cursor.fetchone()
+                        if relation:
+                            relation_id = relation[0]
+                        else:
+                            cursor.execute(
+                                "INSERT INTO relations (user_id, name, relation_type, confirmed) "
+                                "VALUES (%s, %s, %s, FALSE)",
+                                (user_id, relation_name, relation_type),
+                            )
+                            relation_id = cursor.lastrowid
+                    elif source == "relation_memory":
+                        cursor.execute(
+                            "SELECT id FROM relations WHERE user_id = %s AND LOWER(name) = LOWER(%s) "
+                            "ORDER BY id LIMIT 1 FOR UPDATE",
+                            (user_id, relation_name),
+                        )
+                        relation = cursor.fetchone()
+                        if relation:
+                            relation_id = relation[0]
+                        else:
+                            cursor.execute(
+                                "INSERT INTO relations (user_id, name, relation_type, confirmed) "
+                                "VALUES (%s, %s, %s, FALSE)",
+                                (user_id, relation_name, relation_type),
+                            )
+                            relation_id = cursor.lastrowid
+                    vector = None
+                    if proposed:
+                        from tools.embeddings import embed_one, vec_to_text
+                        vector = vec_to_text(embed_one(proposed))
+                    expires_expression = "IF(%s IS NULL, NULL, DATE_ADD(NOW(), INTERVAL %s HOUR))"
+                    if action == "add" and source == "user_memory":
+                        cursor.execute(
+                            "INSERT INTO user_memory "
+                            "(user_id, category, content, importance, temporal, expires_at, embedding) "
+                            f"VALUES (%s, %s, %s, 0.6, %s, {expires_expression}, VEC_FromText(%s))",
+                            (user_id, category, proposed, temporal, ttl_hours, ttl_hours, vector),
+                        )
+                        if category == "location":
+                            locations_to_geocode.append((cursor.lastrowid, proposed))
+                    elif source == "relation_memory":
+                        cursor.execute(
+                            "INSERT INTO relation_memory "
+                            "(relation_id, category, content, importance, temporal, expires_at, embedding) "
+                            f"VALUES (%s, %s, %s, 0.6, %s, {expires_expression}, VEC_FromText(%s))",
+                            (relation_id, category, proposed, temporal, ttl_hours, ttl_hours, vector),
+                        )
+                    else:
+                        cursor.execute(
+                            "SELECT id FROM relation_memory WHERE relation_id = %s AND BINARY content = BINARY %s LIMIT 1",
+                            (relation_id, proposed),
+                        )
+                        if not cursor.fetchone():
+                            cursor.execute(
+                                "INSERT INTO relation_memory "
+                                "(relation_id, category, content, importance, temporal, expires_at, embedding) "
+                                f"VALUES (%s, %s, %s, 0.6, %s, {expires_expression}, VEC_FromText(%s))",
+                                (relation_id, category, proposed, temporal, ttl_hours, ttl_hours, vector),
+                            )
+                        cursor.execute(
+                            "DELETE FROM user_memory WHERE id = %s AND user_id = %s",
+                            (memory_id, user_id),
+                        )
                 else:
                     from tools.embeddings import embed_one, vec_to_text
                     vector = vec_to_text(embed_one(proposed))
-                    if action == "add":
-                        cursor.execute(
-                            "INSERT INTO user_memory (user_id, category, content, importance, embedding) "
-                            "VALUES (%s, %s, %s, 0.6, VEC_FromText(%s))",
-                            (user_id, category, proposed, vector),
-                        )
-                    elif source == "user_memory":
+                    if source == "user_memory":
                         cursor.execute("DELETE FROM memory_knowledge_link WHERE memory_id = %s", (memory_id,))
                         cursor.execute(
                             "UPDATE user_memory SET content = %s, embedding = VEC_FromText(%s), "
-                            "category = COALESCE(%s, category), "
-                            "temporal = IF(%s IS NULL, temporal, 'permanent'), "
-                            "expires_at = IF(%s IS NULL, expires_at, NULL), "
+                            "category = %s, temporal = %s, "
+                            "expires_at = IF(%s IS NULL, NULL, DATE_ADD(NOW(), INTERVAL %s HOUR)), "
                             "enriched = FALSE, enriched_at = NULL, research_version = 0, research_attempted_at = NULL "
                             "WHERE id = %s AND user_id = %s",
-                            (proposed, vector, category, category, category, memory_id, user_id),
+                            (proposed, vector, category, temporal, ttl_hours, ttl_hours, memory_id, user_id),
                         )
+                        if category == "location":
+                            locations_to_geocode.append((memory_id, proposed))
                     else:
                         cursor.execute("DELETE FROM relation_knowledge_link WHERE memory_id = %s", (memory_id,))
                         cursor.execute(
                             "UPDATE relation_memory rm JOIN relations r ON r.id = rm.relation_id "
-                            "SET rm.content = %s, rm.embedding = VEC_FromText(%s), rm.enriched = FALSE, rm.enriched_at = NULL "
+                            "SET rm.content = %s, rm.embedding = VEC_FromText(%s), rm.category = %s, "
+                            "rm.temporal = %s, rm.expires_at = IF(%s IS NULL, NULL, DATE_ADD(NOW(), INTERVAL %s HOUR)), "
+                            "rm.enriched = FALSE, rm.enriched_at = NULL "
                             "WHERE rm.id = %s AND r.user_id = %s",
-                            (proposed, vector, memory_id, user_id),
+                            (proposed, vector, category, temporal, ttl_hours, ttl_hours, memory_id, user_id),
                         )
-                if cursor.rowcount != 1:
+                if cursor.rowcount != 1 and action != "move_to_relation":
                     raise RuntimeError("Die Erinnerung konnte nicht gelöscht werden.")
             cursor.execute("UPDATE review_jobs SET status = 'applied' WHERE id = %s", (job_id,))
             conn.commit()
-            return len(candidates)
+            applied_count = len(candidates)
         except Exception:
             conn.rollback()
             raise
         finally:
             cursor.close()
+    if locations_to_geocode:
+        from db.memory import _geocode_location_fact
+        for memory_id, content in locations_to_geocode:
+            _geocode_location_fact(user_id, content, memory_id)
+    return applied_count

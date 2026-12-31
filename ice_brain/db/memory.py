@@ -694,6 +694,10 @@ def _geocode_location_fact(user_id: str, content: str, memory_id: int) -> None:
         if "📍" in content:
             return
 
+        if re.search(r"\bin\s+der\s+n(?:ä|ae)he\s+von\b", content, re.IGNORECASE):
+            logger.info("Skipping ambiguous nearby-place geocoding for user %r: %r", user_id, content)
+            return
+
         # Extract the place name using extended German preposition patterns
         match = re.search(
             r"(?:in|im|nach|bei|aus|von|auf\s+de[mnr]|am|"

@@ -36,6 +36,11 @@ class MemoryExtractionTests(unittest.TestCase):
         manager.chat_completion.assert_not_called()
         upsert.assert_not_called()
 
+    def test_nearby_city_is_not_used_as_exact_location(self):
+        with patch("tools.geocoding.geocode") as geocode:
+            memory._geocode_location_fact("alice", "Das ist in der Nähe von Duisburg.", 7)
+        geocode.assert_not_called()
+
     def test_personal_question_with_self_disclosure_still_extracts(self):
         manager = Mock()
         manager.is_ready.return_value = True
