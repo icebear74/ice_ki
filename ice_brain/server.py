@@ -1696,7 +1696,11 @@ async def chat_completion(
                         reply += f"\n{'Hinweis' if status == 'completed' else 'Fehler'}: {error}"
                     if status == "completed":
                         if not proposals:
-                            reply += "\nKeine Änderungen vorgeschlagen."
+                            reply += (
+                                "\nKeine gültigen Änderungen vorgeschlagen. Das bestätigt nicht, dass alle Erinnerungen korrekt sind. "
+                                "Fehlende Belege oder Modellfehler können eine Bereinigung verhindern. "
+                                "Du kannst mit Hauptmodell erneut analysieren oder Einträge unter „Erinnerungen / Wiki“ manuell löschen."
+                            )
                         else:
                             for (action, source, memory_id, content, proposed, reason, evidence, category,
                                  temporal, ttl_hours, relation_name, relation_type) in proposals:
@@ -1866,6 +1870,11 @@ async def chat_completion(
     # 1. Intent classification (router LLM on P4, Phase 1: log only)
     router_result = await asyncio.to_thread(intent_router.classify, last_message) if intent_router else None
     intent_str = router_result.intent if router_result else "general"
+    if re.search(
+        r"\b(?:wie\s+(?:ist|wird)\b.*\bwetter|wetter(?:vorhersage)?\s+(?:heute|morgen|in|bei)\b)",
+        last_message, re.IGNORECASE,
+    ):
+        intent_str = "weather"
     logger.debug(
         "Router classification: intent=%r confidence=%s (user=%r, message=%r)",
         intent_str,
@@ -2055,9 +2064,8 @@ async def chat_completion(
     # tags itself (which can lead to hallucination loops).
     weather_section = ""
     if intent_str == "weather":
-        _router_entities = router_result.entities if router_result else {}
-        _entity_topic = _router_entities.get("topic", "").strip() if _router_entities else ""
-        _weather_location = _entity_topic or _extract_topic(last_message) or None
+        from tools.geocoding import location_place_name
+        _weather_location = location_place_name(last_message)
         # Guard: if the "location" extracted from the message is also the
         # title of an already-injected wiki article (i.e. it's a person or
         # topic, not a real place), skip the weather lookup entirely.  This
@@ -2527,25 +2535,18 @@ async def chat_completion(
 
 @app.delete("/v1/memory/{memory_id}")
 async def delete_memory_entry(memory_id: int, session_token: str | None = None) -> dict:
-    """Delete a user_memory entry and its exclusively linked wiki knowledge.
-
-    Any wiki_cache / wiki_chunks rows that were linked *only* to this memory
-    are also removed (cascade).  Admins may delete any memory; regular users
-    may only delete their own.
-
-    Query parameter: ``session_token`` (required).
-    """
+    """Delete a memory and its links, preserving shared wiki articles."""
     user_id = _resolve_token(session_token)
     if user_id is None:
         return JSONResponse(status_code=401, content={"error": "Nicht authentifiziert."})
 
-    from db.memory import delete_memory  # noqa: PLC0415
+    from db.management import delete_entry  # noqa: PLC0415
 
     role = _get_user_role(user_id)
     # Admins may delete any memory; users only their own.
     owner_id = None if role == "admin" else user_id
 
-    deleted = delete_memory(memory_id, user_id=owner_id)
+    deleted = await asyncio.to_thread(delete_entry, owner_id, "memory", memory_id)
     if not deleted:
         return JSONResponse(
             status_code=404,
@@ -2566,18 +2567,66 @@ async def delete_relation_memory_entry(memory_id: int, session_token: str | None
     if user_id is None:
         return JSONResponse(status_code=401, content={"error": "Nicht authentifiziert."})
 
-    from db.relations import delete_relation_memory  # noqa: PLC0415
+    from db.management import delete_entry  # noqa: PLC0415
 
     role = _get_user_role(user_id)
     owner_id = None if role == "admin" else user_id
 
-    deleted = delete_relation_memory(memory_id, user_id=owner_id)
+    deleted = await asyncio.to_thread(delete_entry, owner_id, "relation-memory", memory_id)
     if not deleted:
         return JSONResponse(
             status_code=404,
             content={"error": f"Beziehungserinnerung {memory_id} nicht gefunden oder keine Berechtigung."},
         )
     return {"ok": True, "deleted_memory_id": memory_id}
+
+
+@app.get("/v1/knowledge")
+async def list_knowledge(session_token: str, kind: str = "memory", q: str = "",
+                         offset: int = 0) -> dict:
+    user_id = _resolve_token(session_token)
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Nicht authentifiziert.")
+    if kind not in {"memory", "relation-memory", "wiki"} or offset < 0 or len(q) > 500:
+        raise HTTPException(status_code=400, detail="Ungültiger Filter.")
+    if kind == "wiki" and _get_user_role(user_id) != "admin":
+        raise HTTPException(status_code=403, detail="Globale Wiki-Verwaltung ist nur für Administratoren.")
+    from db.management import list_entries
+    return {"entries": await asyncio.to_thread(list_entries, user_id, kind, q, offset)}
+
+
+@app.get("/v1/knowledge/{kind}/{memory_id}/links")
+async def list_memory_links(kind: str, memory_id: int, session_token: str) -> dict:
+    user_id = _resolve_token(session_token)
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Nicht authentifiziert.")
+    if kind not in {"memory", "relation-memory"}:
+        raise HTTPException(status_code=400, detail="Unbekannte Erinnerungsart.")
+    from db.management import memory_links
+    links = await asyncio.to_thread(memory_links, user_id, kind, memory_id)
+    if links is None:
+        raise HTTPException(status_code=404, detail="Erinnerung nicht gefunden.")
+    return {"entries": links}
+
+
+@app.delete("/v1/knowledge/{kind}/{entry_id}")
+async def delete_knowledge(kind: str, entry_id: int, session_token: str,
+                           links_only: bool = False, cache_id: int | None = None) -> dict:
+    user_id = _resolve_token(session_token)
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Nicht authentifiziert.")
+    if kind not in {"memory", "relation-memory", "wiki"}:
+        raise HTTPException(status_code=400, detail="Unbekannte Datenart.")
+    if kind == "wiki" and (links_only or _get_user_role(user_id) != "admin"):
+        raise HTTPException(status_code=403, detail="Globale Wiki-Löschung ist nur für Administratoren.")
+    from db.management import delete_entry
+    owner = None if kind == "wiki" else user_id
+    deleted = await asyncio.to_thread(
+        delete_entry, owner, kind, entry_id, links_only=links_only, cache_id=cache_id,
+    )
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Eintrag nicht gefunden.")
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------------------

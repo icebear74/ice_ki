@@ -5,6 +5,7 @@ Geocoding – Ortsname zu Koordinaten auflösen via OpenStreetMap/Nominatim.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from typing import Any
@@ -21,6 +22,21 @@ _rate_lock = threading.Lock()
 
 _USER_AGENT = "ice_brain/1.0 (https://github.com/icebear74/ice_ki)"
 _NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
+
+
+def location_place_name(content: str) -> str | None:
+    """Extract an exact place, never the reference city in a nearby description."""
+    if re.search(r"\b(?:nähe|naehe|nahe|nähe von|naehe von)\b", content, re.IGNORECASE):
+        return None
+    text = content.split("📍", 1)[0].split(",", 1)[0]
+    match = re.search(
+        r"\b(?:in|im|nach|bei|aus|auf dem|auf der|am)\s+"
+        r"([A-Za-zÄÖÜäöüß][\wÄÖÜäöüß-]*(?:\s+[A-ZÄÖÜ][\wÄÖÜäöüß-]*)*)",
+        text,
+    )
+    if not match or match.group(1).casefold() in {"mir", "uns", "der", "dem", "meiner", "meinem"}:
+        return None
+    return match.group(1).rstrip(".")
 
 
 def geocode(place_name: str) -> dict | None:

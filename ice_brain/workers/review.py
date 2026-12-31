@@ -85,27 +85,29 @@ def _load_inputs(user_id: str, cutoff, end_at):
         messages = [row[0] for row in cursor.fetchall()]
         cursor.execute(
             "SELECT 'user_memory', id, content, updated_at, category, temporal, expires_at FROM user_memory "
-            "WHERE user_id = %s AND is_core = FALSE AND category != 'timezone' AND updated_at >= %s AND updated_at <= %s "
+            "WHERE user_id = %s AND is_core = FALSE AND category != 'timezone' AND created_at <= %s "
             "UNION ALL SELECT 'relation_memory', rm.id, rm.content, rm.updated_at, rm.category, rm.temporal, rm.expires_at "
             "FROM relation_memory rm JOIN relations r ON r.id = rm.relation_id "
-            "WHERE r.user_id = %s AND rm.updated_at >= %s AND rm.updated_at <= %s ORDER BY 1, 2 LIMIT %s",
-            (user_id, cutoff, end_at, user_id, cutoff, end_at, MAX_MEMORIES + 1),
+            "WHERE r.user_id = %s AND rm.created_at <= %s ORDER BY 1, 2 LIMIT %s",
+            (user_id, end_at, user_id, end_at, MAX_MEMORIES + 1),
         )
         memories = cursor.fetchall()
         cursor.execute(
             "SELECT 'memory_knowledge_link', m.id, m.content, m.updated_at, w.id, w.title, w.summary "
             "FROM memory_knowledge_link l JOIN user_memory m ON m.id = l.memory_id "
             "JOIN wiki_cache w ON w.id = l.cache_id "
-            "WHERE m.user_id = %s AND m.is_core = FALSE AND m.category != 'timezone' AND m.updated_at BETWEEN %s AND %s "
+            "WHERE m.user_id = %s AND m.is_core = FALSE AND m.category != 'timezone' AND m.created_at <= %s "
             "UNION ALL SELECT 'relation_knowledge_link', rm.id, rm.content, rm.updated_at, w.id, w.title, w.summary "
             "FROM relation_knowledge_link l JOIN relation_memory rm ON rm.id = l.memory_id "
             "JOIN relations r ON r.id = rm.relation_id JOIN wiki_cache w ON w.id = l.cache_id "
-            "WHERE r.user_id = %s AND rm.updated_at BETWEEN %s AND %s ORDER BY 1, 2, 5 LIMIT %s",
-            (user_id, cutoff, end_at, user_id, cutoff, end_at, MAX_LINKS + 1),
+            "WHERE r.user_id = %s AND rm.created_at <= %s ORDER BY 1, 2, 5 LIMIT %s",
+            (user_id, end_at, user_id, end_at, MAX_LINKS + 1),
         )
         links = cursor.fetchall()
         cursor.close()
-    if len(messages) > MAX_MESSAGES or len(memories) > MAX_MEMORIES or len(links) > MAX_LINKS or sum(map(len, messages)) > MAX_TEXT:
+    if len(memories) > MAX_MEMORIES or len(links) > MAX_LINKS:
+        raise ValueError("Zu viele Erinnerungen oder Wiki-Verknüpfungen für einen Durchlauf. Bitte die manuelle Verwaltung verwenden.")
+    if len(messages) > MAX_MESSAGES or sum(map(len, messages)) > MAX_TEXT:
         raise ValueError("Zu viele Daten für einen Durchlauf. Bitte einen kürzeren Zeitraum wählen.")
     return messages, memories, links
 
@@ -137,6 +139,8 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
             "Wenn die Erinnerung eine eindeutig benannte andere Person beschreibt und fälschlich in user_memory liegt, "
             "schlage move_to_relation vor und liefere deren Namen, relation_type und einen Fakt mit Namen. "
             "Familienangaben wie die Anzahl von Geschwistern einer anderen Person gehören in relation_memory, nie in user_memory. "
+            "Ein ausdrücklich genannter Wohnort gehört in location. 'In der Nähe von X' ist kein exakter Wohnort X. "
+            "Bei einer Wohnortkorrektur keine Koordinaten erfinden oder vom falschen Bezugsort übernehmen. "
             "Eine bloße Erwähnung eines Themas oder eine Frage wie 'Kennst du die PDC?' "
             "belegt nicht, dass der Benutzer das Thema mag, besitzt oder ausübt. "
             "Wenn eine Erinnerung nur so einer Frage zugeordnet ist, schlage delete vor. "
@@ -166,6 +170,8 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
         action = result["action"]
         if action == "keep":
             continue
+        if warnings is not None:
+            warnings.append(f"Erinnerung {source}/{memory_id}: Änderungsvorschlag ungültig oder ohne passenden Gesprächsbeleg; unverändert.")
         evidence = result.get("evidence", "")
         reason = result.get("reason", "")
         proposed = result.get("proposed", "")
@@ -174,7 +180,9 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
             new_category = None
         temporal = result.get("temporal")
         ttl_hours = result.get("ttl_hours")
-        if temporal not in _TEMPORAL:
+        if action == "delete":
+            temporal, ttl_hours = None, None
+        elif temporal not in _TEMPORAL:
             continue
         if temporal == "current":
             if not isinstance(ttl_hours, int) or isinstance(ttl_hours, bool) or not 1 <= ttl_hours <= _MAX_TTL_HOURS:
@@ -213,6 +221,8 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
                        proposed.strip() if action in {"replace", "move_to_relation"} else None,
                        new_category if action in {"replace", "move_to_relation"} else None, evidence,
                        updated_at, reason.strip(), temporal, ttl_hours, relation_name, relation_type))
+        if warnings is not None:
+            warnings.pop()
 
     changed = {(row[0], row[2]) for row in output}
     for source, memory_id, content, updated_at, cache_id, title, summary in links:
@@ -275,20 +285,32 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
         )
         for item in result[:3]:
             if not isinstance(item, dict):
+                if warnings is not None:
+                    warnings.append("Ein vorgeschlagener neuer Fakt hat ein ungültiges Format und wurde nicht übernommen.")
                 continue
             fact, category, evidence = item.get("content"), item.get("category"), item.get("evidence")
             if not isinstance(fact, str) or not fact.strip() or len(fact) > 500:
+                if warnings is not None:
+                    warnings.append("Ein vorgeschlagener neuer Fakt enthält keinen gültigen Inhalt.")
                 continue
             temporal = item.get("temporal")
             ttl_hours = item.get("ttl_hours")
             if not isinstance(category, str) or category not in _CATEGORIES or temporal not in _TEMPORAL or not isinstance(evidence, str) or not evidence.strip() or len(evidence) > 1000:
+                if warnings is not None:
+                    warnings.append("Ein vorgeschlagener neuer Fakt enthält ungültige Metadaten oder keinen Gesprächsbeleg.")
                 continue
             if temporal == "current":
                 if not isinstance(ttl_hours, int) or isinstance(ttl_hours, bool) or not 1 <= ttl_hours <= _MAX_TTL_HOURS:
+                    if warnings is not None:
+                        warnings.append("Ein aktueller neuer Fakt enthält keine gültige Ablaufzeit.")
                     continue
             elif ttl_hours is not None:
+                if warnings is not None:
+                    warnings.append("Ein dauerhafter neuer Fakt enthält eine ungültige Ablaufzeit.")
                 continue
             if evidence not in message:
+                if warnings is not None:
+                    warnings.append("Ein vorgeschlagener neuer Fakt ist nicht durch ein Gesprächszitat belegt.")
                 continue
             fact = fact.strip()
             if fact.casefold() in {row[2].casefold() for row in memories}:
@@ -339,7 +361,7 @@ def run_next_review(manager, main_manager=None) -> bool:
                 )
             cursor.execute(
                 "UPDATE review_jobs SET status = 'completed', checked_count = %s, error = %s WHERE id = %s",
-                (len(memories), f"{len(warnings)} Recherche-Verknüpfung(en) konnten nicht geprüft werden und bleiben unverändert." if warnings else None, job_id),
+                (len(memories), "\n".join(warnings)[:500] if warnings else None, job_id),
             )
             conn.commit()
             cursor.close()

@@ -370,7 +370,7 @@ def get_weather_for_user(user_id: str = "default", location_name: str | None = N
             logger.warning("Geocoding-Fehler für %r: %s", location_name, exc)
 
     # 2. Fallback: gespeicherter Standort des Benutzers
-    if lat is None and user_id != "default":
+    if lat is None and not location_name and user_id != "default":
         try:
             from .location import get_active_location  # noqa: PLC0415
             loc = get_active_location(user_id)
@@ -382,13 +382,18 @@ def get_weather_for_user(user_id: str = "default", location_name: str | None = N
             logger.warning("get_active_location fehlgeschlagen für user %r: %s", user_id, exc)
 
     if lat is None or lon is None:
-        return ""
+        return (
+            "Wetterabfrage fehlgeschlagen: Der angefragte Ort konnte nicht aufgelöst werden."
+            if location_name else
+            "Wetterabfrage fehlgeschlagen: Kein eindeutiger Wohnort mit Koordinaten verfügbar. "
+            "Bitte einen Ort nennen. Keine Wetterdaten erfinden."
+        )
 
     # Wetterdaten abrufen
     current = get_current_weather(lat, lon)
     daily = get_daily_forecast(lat, lon, days=5)
 
     if not current and not daily:
-        return ""
+        return "Wetterabfrage fehlgeschlagen: Wetterdienst nicht erreichbar oder keine Daten verfügbar. Keine Wetterdaten erfinden."
 
     return _format_weather_context(resolved_name, current, daily)

@@ -251,7 +251,7 @@ def apply_review(user_id: str, job_id: int) -> int:
                         cursor.execute("DELETE FROM memory_knowledge_link WHERE memory_id = %s", (memory_id,))
                         cursor.execute(
                             "UPDATE user_memory SET content = %s, embedding = VEC_FromText(%s), "
-                            "category = %s, temporal = %s, "
+                            "category = %s, temporal = %s, latitude = NULL, longitude = NULL, "
                             "expires_at = IF(%s IS NULL, NULL, DATE_ADD(NOW(), INTERVAL %s HOUR)), "
                             "enriched = FALSE, enriched_at = NULL, research_version = 0, research_attempted_at = NULL "
                             "WHERE id = %s AND user_id = %s",

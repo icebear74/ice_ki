@@ -526,10 +526,30 @@
     <button id="gpu-toggle" title="GPU-Auslastung anzeigen">⚡ GPU</button>
     <button id="create-user-btn" class="hidden">Benutzer anlegen</button>
     <button id="change-password-btn">Passwort ändern</button>
+    <button id="knowledge-btn">Erinnerungen / Wiki</button>
     <button id="logout-btn">Abmelden</button>
   </div>
   <span id="model-status">Verbindet…</span>
 </header>
+
+<dialog id="knowledge-dialog" style="margin:auto;background:var(--surface);color:var(--text);width:min(90vw,850px);max-height:85vh;">
+  <h2>Erinnerungen und Wiki-Wissen</h2>
+  <p>Erinnerungen löschen entfernt nur ihre Verknüpfungen. Globale Wiki-Artikel werden separat und nur als Administrator gelöscht. Hintergrundrecherche kann Artikel später erneut laden.</p>
+  <select id="knowledge-kind" aria-label="Datenart">
+    <option value="memory">Meine Erinnerungen</option>
+    <option value="relation-memory">Meine Beziehungserinnerungen</option>
+    <option value="wiki">Globale Wiki-Artikel (Admin)</option>
+  </select>
+  <input id="knowledge-query" placeholder="Inhalt / Artikeltitel suchen" aria-label="Suchfilter" />
+  <button id="knowledge-load">Suchen / Zurück</button>
+  <button id="knowledge-select">Alle angezeigten auswählen</button>
+  <button id="knowledge-delete">Ausgewählte löschen</button>
+  <div id="knowledge-error" role="status"></div>
+  <div id="knowledge-list"></div>
+  <button id="knowledge-prev">Vorherige Seite</button>
+  <button id="knowledge-next">Nächste Seite</button>
+  <button id="knowledge-close">Schließen</button>
+</dialog>
 
 <div id="gpu-panel" class="hidden"></div>
 
@@ -575,6 +595,115 @@
     try { return JSON.parse(localStorage.getItem('ice_session') || 'null'); } catch { return null; }
   })();
   let firstLoginUserId = null;
+  let knowledgeOffset = 0;
+  let knowledgeParent = null;
+  const knowledgeDialog = document.getElementById('knowledge-dialog');
+  const knowledgeList = document.getElementById('knowledge-list');
+  const knowledgeError = document.getElementById('knowledge-error');
+  const knowledgeKind = document.getElementById('knowledge-kind');
+
+  async function knowledgeRequest(path, params = {}, method = 'GET') {
+    if (!session?.token) throw new Error('Bitte anmelden.');
+    const search = new URLSearchParams({ ...params, session_token: session.token });
+    const response = await fetch(`${path}?${search}`, { method });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || data.error || 'Wissensverwaltung fehlgeschlagen.');
+    return data;
+  }
+
+  async function loadKnowledge(parent = null) {
+    knowledgeError.textContent = '';
+    knowledgeParent = parent;
+    knowledgeList.replaceChildren();
+    try {
+      const kind = knowledgeKind.value;
+      const data = parent
+        ? await knowledgeRequest(`/v1/knowledge/${parent.kind}/${parent.id}/links`)
+        : await knowledgeRequest('/v1/knowledge', {
+            kind, q: document.getElementById('knowledge-query').value, offset: knowledgeOffset,
+          });
+      document.getElementById('knowledge-prev').disabled = !!parent || knowledgeOffset === 0;
+      document.getElementById('knowledge-next').disabled = !!parent || data.entries.length < 100;
+      knowledgeError.textContent = parent
+        ? 'Wiki-Verknüpfungen dieser Erinnerung. Löschen entfernt nur die ausgewählten Verknüpfungen.'
+        : `${data.entries.length} Einträge auf dieser Seite.`;
+      for (const entry of data.entries) {
+        const row = document.createElement('div');
+        row.style.cssText = 'padding:12px;border-bottom:1px solid var(--surface2);';
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.value = entry.id;
+        const label = document.createElement('label');
+        label.append(checkbox, document.createTextNode(
+          ` #${entry.id} ${entry.title || entry.category || ''} ${entry.name || ''}: ${entry.content}`,
+        ));
+        row.append(label);
+        if (!parent && kind !== 'wiki') {
+          const links = document.createElement('button');
+          links.textContent = 'Wiki-Verknüpfungen';
+          links.addEventListener('click', () => loadKnowledge({ kind, id: entry.id }));
+          row.append(links);
+          const unlink = document.createElement('button');
+          unlink.textContent = 'Alle Wiki-Verknüpfungen entfernen';
+          unlink.addEventListener('click', async () => {
+            if (!confirm(`Alle Wiki-Verknüpfungen von Erinnerung #${entry.id} entfernen? Die Artikel bleiben erhalten.`)) return;
+            try {
+              await knowledgeRequest(`/v1/knowledge/${kind}/${entry.id}`, { links_only: true }, 'DELETE');
+              knowledgeError.textContent = `Wiki-Verknüpfungen von #${entry.id} entfernt.`;
+            } catch (error) { knowledgeError.textContent = error.message; }
+          });
+          row.append(unlink);
+        }
+        knowledgeList.append(row);
+      }
+    } catch (error) { knowledgeError.textContent = error.message; }
+  }
+
+  document.getElementById('knowledge-btn').addEventListener('click', () => {
+    knowledgeDialog.showModal();
+    knowledgeOffset = 0;
+    loadKnowledge();
+  });
+  document.getElementById('knowledge-close').addEventListener('click', () => knowledgeDialog.close());
+  document.getElementById('knowledge-load').addEventListener('click', () => {
+    knowledgeOffset = 0;
+    loadKnowledge();
+  });
+  knowledgeKind.addEventListener('change', () => { knowledgeOffset = 0; loadKnowledge(); });
+  document.getElementById('knowledge-prev').addEventListener('click', () => {
+    knowledgeOffset = Math.max(0, knowledgeOffset - 100); loadKnowledge();
+  });
+  document.getElementById('knowledge-next').addEventListener('click', () => {
+    knowledgeOffset += 100; loadKnowledge();
+  });
+  document.getElementById('knowledge-select').addEventListener('click', () => {
+    knowledgeList.querySelectorAll('input[type=checkbox]').forEach(box => { box.checked = true; });
+  });
+  document.getElementById('knowledge-delete').addEventListener('click', async event => {
+    const ids = [...knowledgeList.querySelectorAll('input:checked')].map(box => box.value);
+    if (!ids.length) return;
+    const parent = knowledgeParent;
+    const kind = knowledgeKind.value;
+    const warning = parent ? 'Nur die Verknüpfungen werden entfernt.' : kind === 'wiki'
+      ? 'Die globalen Artikel und Textabschnitte werden endgültig für alle Benutzer gelöscht!'
+      : 'Die Erinnerungen werden endgültig gelöscht. Gespräche und Wiki-Artikel bleiben erhalten.';
+    if (!confirm(`${ids.length} ausgewählte Einträge löschen? ${warning}`)) return;
+    event.currentTarget.disabled = true;
+    let deleted = 0;
+    try {
+      for (const id of ids) {
+        await knowledgeRequest(
+          `/v1/knowledge/${parent ? parent.kind : kind}/${parent ? parent.id : id}`,
+          parent ? { links_only: true, cache_id: id } : {}, 'DELETE',
+        );
+        deleted++;
+      }
+      await loadKnowledge(parent);
+      knowledgeError.textContent = `${deleted} Einträge gelöscht.`;
+    } catch (error) {
+      knowledgeError.textContent = `${deleted} Einträge gelöscht; Fehler: ${error.message}`;
+    } finally { document.getElementById('knowledge-delete').disabled = false; }
+  });
 
   const history = [];
 

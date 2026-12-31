@@ -9,6 +9,30 @@ from workers import review
 
 
 class ReviewTests(unittest.TestCase):
+    def test_delete_does_not_require_temporal_metadata(self):
+        manager = Mock()
+        manager.chat_completion.side_effect = [
+            json.dumps({"action": "delete", "reason": "Frage ist keine Vorliebe",
+                        "evidence": "Kennst du die PDC?"}),
+        ]
+        result = review._proposals(manager, ["Kennst du die PDC?"], [
+            ("user_memory", 8, "Mag PDC", "2026-01-01", "hobby", "permanent"),
+        ])
+        self.assertEqual([row[1] for row in result], ["delete"])
+
+    def test_invalid_change_is_reported_instead_of_clean_result(self):
+        manager = Mock()
+        manager.chat_completion.side_effect = [
+            json.dumps({"action": "replace", "proposed": "Mag Tee",
+                        "reason": "Korrektur", "evidence": "Ich mag Tee"}),
+            "[]",
+        ]
+        warnings = []
+        self.assertEqual(review._proposals(manager, ["Ich mag Tee"], [
+            ("user_memory", 1, "Mag Kaffee", "2026-01-01", "hobby", "permanent"),
+        ], warnings=warnings), [])
+        self.assertIn("Änderungsvorschlag ungültig", warnings[0])
+
     def test_revisions_and_new_facts_require_literal_user_evidence(self):
         manager = Mock()
         manager.chat_completion.side_effect = [

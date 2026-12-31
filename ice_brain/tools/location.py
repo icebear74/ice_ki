@@ -24,7 +24,7 @@ def get_active_location(user_id: str) -> dict[str, Any] | None:
     2. Permanenter Heimatstandort (expires_at IS NULL)
 
     Koordinaten werden per Regex aus dem Content-Text extrahiert (📍 lat, lon).
-    Einträge ohne '📍'-Marker werden übersprungen (noch nicht geocoded).
+    Fehlende Koordinaten werden bei Bedarf geocodiert und gespeichert.
 
     Rückgabe:
         {
@@ -45,14 +45,17 @@ def get_active_location(user_id: str) -> dict[str, Any] | None:
             # Lade Standort-Einträge die bereits mit 📍 geocoded wurden
             cursor.execute(
                 """
-                SELECT id, content, expires_at
+                SELECT id, content, expires_at, latitude, longitude
                 FROM user_memory
                 WHERE user_id = %s
-                  AND category = 'location'
-                  AND content LIKE '%📍%'
+                  AND (category = 'location' OR
+                       (category = 'preference' AND
+                        (LOWER(content) LIKE '%%wohn%% in %%' OR LOWER(content) LIKE '%%lebe in %%')))
+                  AND COALESCE(temporal, 'permanent') != 'past'
                   AND (expires_at IS NULL OR expires_at > %s)
                 ORDER BY
                     CASE WHEN expires_at IS NOT NULL THEN 0 ELSE 1 END ASC,
+                    CASE WHEN LOWER(content) LIKE '%%wohn%%' OR LOWER(content) LIKE '%%lebe in %%' THEN 0 ELSE 1 END,
                     updated_at DESC
                 LIMIT 10
                 """,
@@ -66,17 +69,30 @@ def get_active_location(user_id: str) -> dict[str, Any] | None:
 
         # Ersten gültigen Eintrag zurückgeben (temporär vor permanent)
         for row in rows:
-            _row_id, content, expires_at = row
+            row_id, content, expires_at, lat, lon = row
+            from tools.geocoding import location_place_name
+            if not location_place_name(content or ""):
+                continue
 
             # Koordinaten per Regex aus dem Content extrahieren
             coord_match = _COORD_RE.search(content or "")
-            if not coord_match:
-                continue
-
-            try:
-                lat = float(coord_match.group(1))
-                lon = float(coord_match.group(2))
-            except ValueError:
+            if lat is None or lon is None:
+                if coord_match:
+                    try:
+                        lat, lon = map(float, coord_match.groups())
+                    except ValueError:
+                        logger.warning("Invalid coordinates in location %d", row_id)
+                        continue
+                else:
+                    from db.memory import _geocode_location_fact
+                    resolved = _geocode_location_fact(user_id, content, row_id)
+                    if not resolved:
+                        continue
+                    lat, lon = resolved["latitude"], resolved["longitude"]
+                    content = resolved["content"]
+            lat, lon = float(lat), float(lon)
+            if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+                logger.warning("Out-of-range coordinates in location %d", row_id)
                 continue
 
             # Abgelaufene temporäre Einträge überspringen

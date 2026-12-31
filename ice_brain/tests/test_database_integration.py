@@ -93,6 +93,153 @@ class DatabaseIntegrationTests(unittest.TestCase):
         cls.client.__enter__()
         cls.addClassCleanup(cls.client.__exit__, None, None, None)
 
+    def test_selective_memory_and_wiki_management(self):
+        from db.connection import get_connection
+        from db.users import create_user
+
+        user_id = create_user("knowledge-manager")
+        other_id = create_user("knowledge-other")
+        token = server._new_token(user_id)
+        admin_token = server._new_token("admin")
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO user_memory (user_id, category, content) VALUES (%s, 'hobby', 'Testhobby')",
+                (user_id,),
+            )
+            memory_id = cursor.lastrowid
+            cursor.execute(
+                "INSERT INTO user_memory (user_id, category, content) VALUES (%s, 'personal', 'Privat')",
+                (other_id,),
+            )
+            other_memory = cursor.lastrowid
+            cursor.execute("INSERT INTO wiki_cache (title, query, summary) VALUES ('Managementtest', 'Test', 'Wissen')")
+            cache_id = cursor.lastrowid
+            cursor.execute(
+                "INSERT INTO memory_knowledge_link (memory_id, cache_id) VALUES (%s, %s), (%s, %s)",
+                (memory_id, cache_id, other_memory, cache_id),
+            )
+            cursor.execute(
+                "INSERT INTO wiki_chunks (article_id, title, chunk_idx, content) VALUES (%s, 'Managementtest', 0, 'Abschnitt')",
+                (cache_id,),
+            )
+            cursor.execute("INSERT INTO relations (user_id, name, relation_type) VALUES (%s, 'Testperson', 'friend')", (user_id,))
+            relation_id = cursor.lastrowid
+            cursor.execute("INSERT INTO relation_memory (relation_id, category, content) VALUES (%s, 'hobby', 'Testfakt')", (relation_id,))
+            relation_memory_id = cursor.lastrowid
+            cursor.execute("INSERT INTO relation_knowledge_link (memory_id, cache_id) VALUES (%s, %s)", (relation_memory_id, cache_id))
+            conn.commit()
+            cursor.close()
+        params = {"session_token": token}
+        entries = self.client.get("/v1/knowledge", params=params).json()["entries"]
+        self.assertEqual([entry["id"] for entry in entries], [memory_id])
+        self.assertEqual(self.client.delete(
+            f"/v1/knowledge/memory/{other_memory}", params=params,
+        ).status_code, 404)
+        self.assertEqual(self.client.delete(
+            f"/v1/knowledge/wiki/{cache_id}", params=params,
+        ).status_code, 403)
+        self.assertEqual(self.client.get(
+            f"/v1/knowledge/memory/{memory_id}/links", params=params,
+        ).json()["entries"][0]["id"], cache_id)
+        self.assertEqual(self.client.delete(
+            f"/v1/knowledge/memory/{memory_id}",
+            params={**params, "links_only": "true", "cache_id": cache_id},
+        ).status_code, 200)
+        self.assertEqual(self.client.get(
+            f"/v1/knowledge/memory/{memory_id}/links", params=params,
+        ).json()["entries"], [])
+        self.assertEqual(self.client.delete(
+            f"/v1/knowledge/memory/{memory_id}",
+            params={**params, "links_only": "true", "cache_id": cache_id},
+        ).status_code, 404)
+        self.assertEqual(self.client.delete(
+            f"/v1/knowledge/relation-memory/{relation_memory_id}", params=params,
+        ).status_code, 200)
+        self.assertEqual(self.client.delete(f"/v1/memory/{memory_id}", params=params).status_code, 200)
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT COUNT(*) FROM wiki_cache WHERE id = %s", (cache_id,))
+            self.assertEqual(cursor.fetchone()[0], 1)
+            cursor.execute("SELECT COUNT(*) FROM memory_knowledge_link WHERE memory_id = %s", (other_memory,))
+            self.assertEqual(cursor.fetchone()[0], 1)
+            cursor.close()
+        self.assertEqual(self.client.delete(
+            f"/v1/knowledge/wiki/{cache_id}", params={"session_token": admin_token},
+        ).status_code, 200)
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT COUNT(*) FROM wiki_chunks WHERE article_id = %s", (cache_id,))
+            self.assertEqual(cursor.fetchone()[0], 0)
+            cursor.close()
+
+    def test_review_loads_older_memories_and_their_links(self):
+        from db.connection import get_connection
+        from db.users import create_user
+        from workers.review import _load_inputs
+
+        user_id = create_user("old-review")
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO user_memory (user_id, category, content, created_at, updated_at) "
+                "VALUES (%s, 'hobby', 'Falscher alter Fakt', DATE_SUB(NOW(), INTERVAL 10 DAY), DATE_SUB(NOW(), INTERVAL 10 DAY))",
+                (user_id,),
+            )
+            memory_id = cursor.lastrowid
+            cursor.execute("INSERT INTO wiki_cache (title, query, summary) VALUES ('Alter Reviewartikel', 'Test', 'Altes Wissen')")
+            cache_id = cursor.lastrowid
+            cursor.execute("INSERT INTO memory_knowledge_link (memory_id, cache_id) VALUES (%s, %s)", (memory_id, cache_id))
+            cursor.execute("INSERT INTO conversation_log (user_id, role, content) VALUES (%s, 'user', 'Das habe ich nie gesagt')", (user_id,))
+            cursor.execute("SELECT DATE_SUB(NOW(), INTERVAL 2 DAY), NOW()")
+            cutoff, end_at = cursor.fetchone()
+            conn.commit()
+            cursor.close()
+        _, memories, links = _load_inputs(user_id, cutoff, end_at)
+        self.assertEqual(memories[0][1], memory_id)
+        self.assertEqual(links[0][4], cache_id)
+
+    def test_weather_question_uses_residence_without_invented_router_topic(self):
+        token = server._new_token("admin")
+        with patch("tools.weather.get_weather_for_user", return_value="Wetter-Testdaten") as weather:
+            result = self.client.post("/v1/chat/completions", json={
+                "session_token": token,
+                "messages": [{"role": "user", "content": "Wie ist das Wetter heute?"}],
+            })
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()["router_intent"], "weather")
+        weather.assert_called_once_with("admin", None)
+
+    def test_legacy_residence_is_geocoded_instead_of_nearby_city(self):
+        from db.connection import get_connection
+        from db.users import create_user
+        from tools.location import get_active_location
+
+        user_id = create_user("legacy-location")
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO user_memory (user_id, category, content) VALUES "
+                "(%s, 'preference', 'Ich wohne in Dinslaken.'), "
+                "(%s, 'location', 'In der Nähe von Duisburg (📍 51.4350, 6.7596)')",
+                (user_id, user_id),
+            )
+            conn.commit()
+            cursor.close()
+        with patch("tools.geocoding.geocode", return_value={
+            "lat": 51.5672, "lon": 6.7331, "display_name": "Dinslaken, Nordrhein-Westfalen",
+        }) as geocode:
+            location = get_active_location(user_id)
+        geocode.assert_called_once_with("Dinslaken")
+        self.assertAlmostEqual(location["latitude"], 51.5672)
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT category, latitude FROM user_memory WHERE user_id = %s AND content LIKE 'Ich wohne%%'", (user_id,))
+            category, latitude = cursor.fetchone()
+            self.assertEqual(category, "location")
+            self.assertAlmostEqual(float(latitude), 51.5672)
+            cursor.close()
+
     def test_accounts_memory_research_and_streaming(self):
         from db.connection import get_connection
         from db.memory import extract_memories_sync, semantic_recall
@@ -491,6 +638,10 @@ class DatabaseIntegrationTests(unittest.TestCase):
             self.assertIn("Dinslaken, Nordrhein-Westfalen", corrected)
             self.assertIn("📍 51.5672, 6.7331", corrected)
             self.assertNotIn("Duisburg", corrected)
+            cursor.execute("SELECT latitude, longitude FROM user_memory WHERE id = %s", (memory_id,))
+            lat, lon = cursor.fetchone()
+            self.assertAlmostEqual(float(lat), 51.5672)
+            self.assertAlmostEqual(float(lon), 6.7331)
             cursor.close()
 
     def test_review_does_not_extract_facts_from_a_puzzle_without_self_disclosure(self):

@@ -149,13 +149,42 @@ Verknüpfungen ebenfalls entfernt.
 Gesprächsprotokolle und gemeinsame Wikipedia-Quellen bleiben erhalten.
 Die bestehende automatische Bereinigung läuft davon unabhängig weiter.
 
-Geprüft werden eigene Nachrichten und neu angelegte oder geänderte Erinnerungen
-aus dem Zeitraum. Ohne gespeicherte Nachrichten schlägt der Auftrag fehl. Ein
+Geprüft werden eigene Nachrichten aus dem Zeitraum und alle eigenen bis zum
+Analysestart vorhandenen Erinnerungen (auch ältere). Ohne gespeicherte Nachrichten schlägt der Auftrag fehl. Ein
 Durchlauf ist auf 100 Nachrichten, 80 Erinnerungen, 100 Recherche-Verknüpfungen und 12.000 Zeichen
-Nachrichtentext begrenzt; bei Überschreitung einen kürzeren Zeitraum wählen.
+Nachrichtentext begrenzt; bei zu vielen Nachrichten einen kürzeren Zeitraum wählen,
+bei zu vielen Erinnerungen zunächst die manuelle Verwaltung verwenden.
 Jede Nachricht wird einzeln ausgewertet; viele Nachrichten oder Erinnerungen
 erfordern viele Modellaufrufe und können dauern. Ohne verfügbares kleines Modell
 explizit `neu mit Hauptmodell` angeben.
+
+Ungültige Änderungsvorschläge werden als Hinweis angezeigt, statt stillschweigend
+als „nichts zu bereinigen“ zu gelten. Keine Vorschläge ist keine Bestätigung der
+Richtigkeit aller Erinnerungen: Die Analyse bleibt modell- und belegabhängig.
+
+### Erinnerungen und Wiki-Wissen verwalten
+
+Der Button **Erinnerungen / Wiki** öffnet eine durchsuchbare Liste mit bis zu 100
+Einträgen pro Seite. Eigene Erinnerungen und Beziehungserinnerungen lassen sich
+einzeln oder durch Mehrfachauswahl nach Bestätigung endgültig löschen.
+Gesprächsprotokolle bleiben erhalten. Bei jeder Erinnerung können einzelne
+Wiki-Verknüpfungen oder alle ihre Verknüpfungen entfernt werden; die Artikel und
+Verknüpfungen anderer Erinnerungen bleiben bestehen.
+
+Administratoren können unter **Globale Wiki-Artikel** ausgewählte Artikel samt
+Textabschnitten endgültig für alle Benutzer löschen. Das entfernt auch sämtliche
+Verknüpfungen zu diesen Artikeln. Hintergrundrecherche oder spätere Nachfragen
+können Wissen erneut laden; Löschen ist keine dauerhafte Sperre für einen Artikel.
+
+### Wetter und Wohnort
+
+Für Wetter ohne expliziten Ortsnamen wird ein aktueller Standort, sonst bevorzugt
+der gespeicherte Wohnort verwendet. Noch fehlende Koordinaten werden bei Bedarf
+geocodiert und in `latitude` / `longitude` gespeichert. Auch ältere Wohnortangaben,
+die fälschlich als `preference` gespeichert wurden, werden dabei berücksichtigt.
+„In der Nähe von Duisburg“ wird nicht als exakter Standort Duisburg verwendet.
+Bei fehlendem Ort, fehlgeschlagenem Geocoding oder nicht erreichbarem Wetterdienst
+wird ein Fehlerhinweis geliefert, statt Wetter zu erfinden.
 
 Bei normalen Sachfragen antwortet das Hauptmodell zuerst aus seinem Wissen und
 sucht nicht mehr vorsorglich live in Wikipedia. Bei Unsicherheit kann es

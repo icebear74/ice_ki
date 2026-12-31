@@ -535,6 +535,7 @@ def _upsert_fact(cursor, user_id: str, fact: dict) -> int | None:
         )
         cursor.execute(
             "UPDATE user_memory SET enriched = FALSE, enriched_at = NULL, research_version = 0, research_attempted_at = NULL "
+            ", latitude = NULL, longitude = NULL "
             "WHERE id = %s AND user_id = %s AND BINARY content <> BINARY %s",
             (existing_id, user_id, fact["content"]),
         )
@@ -601,84 +602,12 @@ def _upsert_fact(cursor, user_id: str, fact: dict) -> int | None:
 # ---------------------------------------------------------------------------
 
 def delete_memory(memory_id: int, user_id: str | None = None) -> bool:
-    """Delete a user_memory row and clean up exclusively linked wiki knowledge.
-
-    If *user_id* is given the deletion is scoped to that user (ownership check).
-
-    Cascade behaviour:
-    - wiki_cache entries linked *only* to this memory (not to any other) are
-      deleted together with their wiki_chunks rows.
-    - memory_knowledge_link rows are cleaned up automatically via FK CASCADE.
-
-    Returns True on success, False when the row was not found or not owned.
-    """
-    try:
-        from db.connection import get_connection  # noqa: PLC0415
-        with get_connection() as conn:
-            cursor = conn.cursor()
-
-            # Verify the row exists (and belongs to user_id when given)
-            if user_id is not None:
-                cursor.execute(
-                    "SELECT id FROM user_memory WHERE id = %s AND user_id = %s",
-                    (memory_id, user_id),
-                )
-            else:
-                cursor.execute(
-                    "SELECT id FROM user_memory WHERE id = %s",
-                    (memory_id,),
-                )
-            if cursor.fetchone() is None:
-                cursor.close()
-                logger.info("delete_memory: id=%d not found (or wrong user).", memory_id)
-                return False
-
-            # Find wiki_cache IDs that are exclusively linked to this memory
-            # (i.e., not linked to any other memory row).
-            cursor.execute(
-                "SELECT mkl.cache_id "
-                "FROM memory_knowledge_link mkl "
-                "WHERE mkl.memory_id = %s "
-                "AND NOT EXISTS ("
-                "    SELECT 1 FROM memory_knowledge_link mkl2 "
-                "    WHERE mkl2.cache_id = mkl.cache_id AND mkl2.memory_id != %s"
-                ") AND NOT EXISTS (SELECT 1 FROM relation_knowledge_link rkl WHERE rkl.cache_id = mkl.cache_id) "
-                "AND NOT EXISTS (SELECT 1 FROM research_job_articles rja WHERE rja.cache_id = mkl.cache_id)",
-                (memory_id, memory_id),
-            )
-            orphan_cache_ids = [row[0] for row in cursor.fetchall()]
-
-            # Delete wiki_chunks and wiki_cache for orphaned articles
-            if orphan_cache_ids:
-                placeholders = ",".join(["%s"] * len(orphan_cache_ids))
-                cursor.execute(
-                    f"DELETE FROM wiki_chunks WHERE article_id IN ({placeholders})",  # noqa: S608
-                    orphan_cache_ids,
-                )
-                cursor.execute(
-                    f"DELETE FROM wiki_cache WHERE id IN ({placeholders})",  # noqa: S608
-                    orphan_cache_ids,
-                )
-                logger.info(
-                    "delete_memory: removed %d orphaned wiki_cache entr%s for memory id=%d.",
-                    len(orphan_cache_ids),
-                    "y" if len(orphan_cache_ids) == 1 else "ies",
-                    memory_id,
-                )
-
-            # Delete the memory row (memory_knowledge_link CASCADE-deleted by FK)
-            cursor.execute("DELETE FROM user_memory WHERE id = %s", (memory_id,))
-            conn.commit()
-            cursor.close()
-
-        logger.info("delete_memory: memory id=%d deleted.", memory_id)
-        return True
-    except Exception as exc:  # noqa: BLE001
-        logger.error("delete_memory error for id=%d: %s", memory_id, exc)
-        return False
+    """Delete a memory and its links without deleting shared wiki articles."""
+    from db.management import delete_entry
+    return delete_entry(user_id, "memory", memory_id)
 
 
-def _geocode_location_fact(user_id: str, content: str, memory_id: int) -> None:
+def _geocode_location_fact(user_id: str, content: str, memory_id: int) -> dict | None:
     """Geocode a location fact and embed coordinates directly into the content text.
 
     Extracts a place name from *content* (e.g. "Wohnt in Dinslaken" → "Dinslaken"),
@@ -687,39 +616,22 @@ def _geocode_location_fact(user_id: str, content: str, memory_id: int) -> None:
     then UPDATEs the DB row (content + embedding).
 
     Idempotent: if *content* already contains '📍', nothing is done.
-    Non-fatal – errors are silently swallowed so they never block memory extraction.
+    Errors are logged without blocking memory extraction.
     """
     try:
         # Already geocoded – skip to stay idempotent
         if "📍" in content:
             return
 
-        if re.search(r"\bin\s+der\s+n(?:ä|ae)he\s+von\b", content, re.IGNORECASE):
-            logger.info("Skipping ambiguous nearby-place geocoding for user %r: %r", user_id, content)
-            return
-
-        # Extract the place name using extended German preposition patterns
-        match = re.search(
-            r"(?:in|im|nach|bei|aus|von|auf\s+de[mnr]|am|"
-            r"wohn(?:t|en)\s+in|lebt?\s+in|zog\s+nach|"
-            r"[Ii]st\s+(?:heute\s+)?(?:im|in|auf\s+de[mnr]|am|bei))\s+"
-            r"([A-ZÄÖÜ][A-Za-zÄÖÜäöüß\-]+(?:[\s\-][A-Za-zÄÖÜäöüß\-]+)*)",
-            content,
-        )
-        if not match:
-            # Fallback: take the last capitalised word-sequence as the place name
-            caps = re.findall(r"\b[A-ZÄÖÜ][A-Za-zÄÖÜäöüß\-]+(?:\s+[A-ZÄÖÜ][A-Za-zÄÖÜäöüß\-]+)*", content)
-            place_name = caps[-1].strip() if caps else ""
-        else:
-            place_name = match.group(1).strip()
+        from tools.geocoding import geocode, location_place_name  # noqa: PLC0415
+        place_name = location_place_name(content)
 
         if not place_name:
             return
 
-        from tools.geocoding import geocode  # noqa: PLC0415
         result = geocode(place_name)
         if not result:
-            logger.debug(
+            logger.warning(
                 "Geocoding returned no result for place %r (user %r).",
                 place_name, user_id,
             )
@@ -755,24 +667,32 @@ def _geocode_location_fact(user_id: str, content: str, memory_id: int) -> None:
             cursor = conn.cursor()
             if embedding_text:
                 cursor.execute(
-                    "UPDATE user_memory SET content = %s, updated_at = NOW(), "
-                    "embedding = VEC_FromText(%s) WHERE id = %s",
-                    (enriched_content, embedding_text, memory_id),
+                    "UPDATE user_memory SET content = %s, latitude = %s, longitude = %s, "
+                    "category = 'location', updated_at = NOW(), "
+                    "embedding = VEC_FromText(%s) WHERE id = %s AND user_id = %s AND BINARY content = BINARY %s",
+                    (enriched_content, lat, lon, embedding_text, memory_id, user_id, content),
                 )
             else:
                 cursor.execute(
-                    "UPDATE user_memory SET content = %s, updated_at = NOW() WHERE id = %s",
-                    (enriched_content, memory_id),
+                    "UPDATE user_memory SET content = %s, latitude = %s, longitude = %s, "
+                    "category = 'location', updated_at = NOW() "
+                    "WHERE id = %s AND user_id = %s AND BINARY content = BINARY %s",
+                    (enriched_content, lat, lon, memory_id, user_id, content),
                 )
+            changed = cursor.rowcount
             conn.commit()
             cursor.close()
+        if not changed:
+            logger.warning("Location %d changed or was deleted during geocoding.", memory_id)
+            return None
 
         logger.info(
             "Geocoded location fact for user %r (id=%d): %r → lat=%.4f lon=%.4f (%s)",
             user_id, memory_id, place_name, lat, lon, display_name,
         )
+        return {"content": enriched_content, "latitude": lat, "longitude": lon}
     except Exception as exc:  # noqa: BLE001
-        logger.debug("_geocode_location_fact failed (non-fatal): %s", exc)
+        logger.warning("_geocode_location_fact failed: %s", exc)
 
 
 def extract_memories_sync(
