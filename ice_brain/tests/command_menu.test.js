@@ -14,6 +14,56 @@ test('main-model review command is available in the reminders menu', () => {
   assert.match(html, /Erinnerungen mit Hauptmodell neu analysieren/);
 });
 
+test('settings save a separate system message per user for future requests', () => {
+  const start = html.indexOf('  /* ── Local settings ── */');
+  const end = html.indexOf('  /* ── Think-block toggle ── */', start);
+  assert.ok(start >= 0 && end > start);
+  assert.match(html, /id="settings-btn"[^>]*>Einstellungen/);
+  const handlers = {};
+  const elements = Object.fromEntries(
+    ['settings-dialog', 'settings-form', 'system-message', 'settings-error', 'settings-btn', 'cancel-settings']
+      .map(id => [id, {
+        value: '', textContent: '', open: false,
+        addEventListener(event, handler) { handlers[`${id}:${event}`] = handler; },
+        showModal() { this.open = true; },
+        close() { this.open = false; },
+      }]),
+  );
+  const values = new Map();
+  const context = {
+    session: { user_id: 'alice', token: 'token' },
+    document: { getElementById: id => elements[id] },
+    localStorage: {
+      getItem: key => values.get(key) ?? null,
+      setItem: (key, value) => values.set(key, value),
+      removeItem: key => values.delete(key),
+    },
+    showLogin() {}, alert(message) { throw new Error(message); },
+  };
+  vm.runInNewContext(html.slice(start, end), context);
+  handlers['settings-btn:click']();
+  assert.equal(elements['settings-dialog'].open, true);
+  elements['system-message'].value = ' Bevorzuge ESP-IDF ';
+  handlers['settings-form:submit']({ preventDefault() {} });
+  assert.equal(values.get('ice_system_message_alice'), 'Bevorzuge ESP-IDF');
+  assert.equal(elements['settings-dialog'].open, false);
+  const messages = context.chatMessages(values.get('ice_system_message_alice'), [{ role: 'user', content: 'Hallo' }]);
+  assert.equal(messages[0].role, 'system');
+  assert.equal(messages[0].content, 'Bevorzuge ESP-IDF');
+  assert.equal(messages[1].content, 'Hallo');
+  context.session = { user_id: 'bob', token: 'token' };
+  handlers['settings-btn:click']();
+  assert.equal(elements['system-message'].value, '');
+  elements['system-message'].value = 'Unverändert';
+  handlers['cancel-settings:click']();
+  assert.equal(values.has('ice_system_message_bob'), false);
+  context.session = { user_id: 'alice', token: 'token' };
+  handlers['settings-btn:click']();
+  elements['system-message'].value = ' ';
+  handlers['settings-form:submit']({ preventDefault() {} });
+  assert.equal(values.has('ice_system_message_alice'), false);
+});
+
 function setup() {
   const handlers = {};
   const documentHandlers = {};

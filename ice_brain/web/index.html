@@ -78,6 +78,18 @@
     }
     .card input:focus { border-color: var(--accent); }
 
+    .card textarea {
+      width: 100%;
+      min-height: 120px;
+      resize: vertical;
+      background: var(--surface2);
+      border: 1px solid #333650;
+      border-radius: 6px;
+      color: var(--text);
+      font: inherit;
+      padding: 8px 10px;
+    }
+
     .card button {
       background: var(--accent);
       border: none;
@@ -382,7 +394,8 @@
 
     @media (max-width: 600px) {
       .bubble { max-width: 88%; }
-      header  { padding: 10px 12px 8px; }
+      header  { padding: 10px 12px 8px; flex-wrap: wrap; }
+      #user-info { flex-wrap: wrap; }
       #chat   { padding: 14px 10px; }
       #input-bar { padding: 8px 10px 14px; }
     }
@@ -518,6 +531,20 @@
   </form>
 </dialog>
 
+<dialog id="settings-dialog" aria-labelledby="settings-title" style="margin:auto;border:0;background:transparent;color:inherit;">
+  <form class="card" id="settings-form">
+    <h2 id="settings-title">Einstellungen</h2>
+    <div>
+      <label for="system-message">Zusätzliche Systemnachricht</label>
+      <textarea id="system-message" maxlength="4000" placeholder="Optional, z. B. bevorzugte Programmierweise"></textarea>
+      <p style="font-size:0.8rem;color:var(--text-muted);">Gilt für neue Anfragen und wird für dieses Benutzerkonto lokal im Browser gespeichert. Servervorgaben bleiben aktiv.</p>
+    </div>
+    <div id="settings-error" role="alert" style="color:#f87171;"></div>
+    <button type="submit">Speichern</button>
+    <button type="button" id="cancel-settings">Abbrechen</button>
+  </form>
+</dialog>
+
 <header>
   <h1>🧊 ice_brain</h1>
   <div id="user-info">
@@ -527,6 +554,7 @@
     <button id="create-user-btn" class="hidden">Benutzer anlegen</button>
     <button id="change-password-btn">Passwort ändern</button>
     <button id="knowledge-btn">Erinnerungen / Wiki</button>
+    <button id="settings-btn" type="button">Einstellungen</button>
     <button id="logout-btn">Abmelden</button>
   </div>
   <span id="model-status">Verbindet…</span>
@@ -727,6 +755,46 @@
   const thinkToggle  = document.getElementById('think-toggle');
   const gpuToggle    = document.getElementById('gpu-toggle');
   const gpuPanel     = document.getElementById('gpu-panel');
+
+  /* ── Local settings ── */
+  const settingsDialog = document.getElementById('settings-dialog');
+  const settingsForm = document.getElementById('settings-form');
+  const systemMessage = document.getElementById('system-message');
+  const settingsError = document.getElementById('settings-error');
+
+  function systemMessageKey() {
+    return `ice_system_message_${encodeURIComponent(session.user_id)}`;
+  }
+
+  function chatMessages(savedSystemMessage, messages) {
+    return [
+      ...(savedSystemMessage ? [{ role: 'system', content: savedSystemMessage }] : []),
+      ...messages.slice(-20),
+    ];
+  }
+
+  document.getElementById('settings-btn').addEventListener('click', () => {
+    if (!session?.token) { showLogin(); return; }
+    settingsError.textContent = '';
+    try {
+      systemMessage.value = localStorage.getItem(systemMessageKey()) || '';
+      settingsDialog.showModal();
+    } catch (e) {
+      alert(`Einstellungen konnten nicht geladen werden: ${e.message}`);
+    }
+  });
+  document.getElementById('cancel-settings').addEventListener('click', () => settingsDialog.close());
+  settingsForm.addEventListener('submit', e => {
+    e.preventDefault();
+    try {
+      const value = systemMessage.value.trim();
+      if (value) localStorage.setItem(systemMessageKey(), value);
+      else localStorage.removeItem(systemMessageKey());
+      settingsDialog.close();
+    } catch (e) {
+      settingsError.textContent = `Einstellungen konnten nicht gespeichert werden: ${e.message}`;
+    }
+  });
 
   /* ── Think-block toggle ── */
   let showThinking = localStorage.getItem('ice_thinking') !== 'off';
@@ -1115,12 +1183,13 @@
     let botBubble   = null;
 
     try {
+      const savedSystemMessage = localStorage.getItem(systemMessageKey()) || '';
       const res = await fetch(API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           model: 'main',
-          messages: history.slice(-20),
+          messages: chatMessages(savedSystemMessage, history),
           temperature: 0.7,
           max_tokens: 8192,
           stream: true,

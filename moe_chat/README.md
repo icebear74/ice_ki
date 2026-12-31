@@ -63,6 +63,10 @@ Initialpasswort besteht aus 12 zufälligen, gut unterscheidbaren Buchstaben und
 Ziffern ohne Sonderzeichen. Es wird einmal angezeigt und sollte anschließend
 geändert werden. Selbst gewählte Passwörter benötigen mindestens acht Zeichen.
 Thinking ist zunächst eingeschaltet und lässt sich pro Browser umstellen.
+Über **Einstellungen** im ice_brain-Header kann eine zusätzliche
+Systemnachricht hinterlegt werden. Sie gilt für neue Anfragen und wird pro
+Benutzerkonto nur in diesem Browser gespeichert; die serverseitigen Vorgaben
+bleiben aktiv. Zum Entfernen das Feld leeren und speichern.
 Der angezeigte Denktext stammt vom Modell und belegt keine tatsächliche
 Ausführung von Code oder Überprüfung von Fakten.
 Standardmäßig werden Denktext und Antwort auf Deutsch angefordert. Angemeldete
@@ -323,7 +327,8 @@ sich dort ändern. `deploy.sh` übernimmt Änderungen und startet den Pod neu;
 bei direkter Änderung der ConfigMap ist danach ein
 `kubectl -n moe-chat rollout restart deployment/moe-chat` nötig.
 
-Die Vorgabe wird beim ersten Besuch eines Browsers in dessen Einstellungen
+Diese Einstellungen beziehen sich auf die separate llama.cpp-Oberfläche, nicht
+auf den ice_brain-Chat. Die Vorgabe wird beim ersten Besuch eines Browsers in dessen Einstellungen
 übernommen und ist dort bearbeitbar. Bereits gespeicherte Einstellungen werden
 nicht überschrieben: In diesem Fall den Text unter **Settings → System message**
 nach einem Deployment der Sprachänderung einmal aktualisieren oder die
