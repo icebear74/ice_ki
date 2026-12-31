@@ -1624,7 +1624,8 @@ async def chat_completion(
 
     review_request = re.fullmatch(
         r"\s*analysier(?:e)?\s+die\s+letzten\s+(\d+|ein(?:en)?|zwei|drei|vier|fünf|sieben)\s+tage?"
-        r"(?:\s+mit\s+(?:dem\s+)?(hauptmodell|cpu(?:-modell)?))?\s+neu\s*[.!]?\s*",
+        r"\s+(?:mit\s+(?:dem\s+)?(hauptmodell|cpu(?:-modell)?)\s+neu"
+        r"|neu(?:\s+mit\s+(?:dem\s+)?(hauptmodell|cpu(?:-modell)?))?)\s*[.!]?\s*",
         last_message, re.IGNORECASE,
     )
     review_status = re.fullmatch(r"\s*analyse\s+status(?:\s+(\d+))?\s*[.!?]?\s*", last_message, re.IGNORECASE)
@@ -1638,7 +1639,7 @@ async def chat_completion(
                 token = review_request.group(1).lower()
                 words = {"ein": 1, "einen": 1, "zwei": 2, "drei": 3, "vier": 4, "fünf": 5, "sieben": 7}
                 days = int(token) if token.isdigit() else words[token]
-                requested_model = (review_request.group(2) or "cpu").lower()
+                requested_model = (review_request.group(2) or review_request.group(3) or "cpu").lower()
                 model_name = "main" if requested_model == "hauptmodell" else "cpu"
                 if model_name == "cpu" and not os.environ.get("ICE_CPU_MODEL", "").strip():
                     return JSONResponse(status_code=503, content={"error": "Für die CPU-Neuanalyse muss ICE_CPU_MODEL konfiguriert sein. Alternativ: 'analysiere die letzten 2 Tage mit Hauptmodell neu'."})
@@ -1758,7 +1759,7 @@ async def chat_completion(
             "  `informiere dich über <Thema>` – kleine Wikipedia-Recherche starten",
             "  `informiere dich umfassend über <Thema>` – größere Recherche starten",
             "  `Statistik` – eigene Erinnerungen und Rechercheaufträge anzeigen",
-            "  `analysiere die letzten 2 Tage neu` – CPU-Neuanalyse; optional `mit Hauptmodell`",
+            "  `analysiere die letzten 2 Tage neu` – CPU-Neuanalyse; für das Hauptmodell `neu mit Hauptmodell`",
             "  `Analyse Status` – Vorschläge anzeigen; `Analyse anwenden <ID>` – alle bestätigen",
         ]
         if is_admin:

@@ -120,9 +120,10 @@ Erinnerungen, verknüpfte Quellen und die letzten fünf Aufträge mit Status.
 ### Erinnerungen erneut analysieren
 
 `analysiere die letzten 2 Tage neu` startet standardmäßig eine Neuanalyse mit
-dem CPU-Modell. Mit `analysiere die letzten 2 Tage mit Hauptmodell neu` lässt
-sich stattdessen ausdrücklich das Hauptmodell verwenden (1–30 Tage, Ziffern
-verwenden). `Analyse Status` oder `Analyse Status <ID>`
+dem CPU-Modell. Mit `analysiere die letzten 2 Tage neu mit Hauptmodell` lässt
+sich stattdessen ausdrücklich das Hauptmodell verwenden (auch `mit Hauptmodell
+neu` ist gültig; 1–30 Tage, Ziffern verwenden). `Analyse Status` oder
+`Analyse Status <ID>`
 zeigt den Stand und alle Vorschläge mit Begründung sowie Gesprächszitat oder
 Quellenauszug. Das CPU-Modell schlägt gegebenenfalls das Entfernen oder Verfeinern
 von Erinnerungen, neue persönliche Fakten und das Entfernen unpassender
@@ -149,7 +150,7 @@ Durchlauf ist auf 100 Nachrichten, 80 Erinnerungen, 100 Recherche-Verknüpfungen
 Nachrichtentext begrenzt; bei Überschreitung einen kürzeren Zeitraum wählen.
 Jede Nachricht wird einzeln ausgewertet; viele Nachrichten oder Erinnerungen
 erfordern viele Modellaufrufe und können dauern. Ohne verfügbares CPU-Modell
-explizit `mit Hauptmodell` angeben.
+explizit `neu mit Hauptmodell` angeben.
 
 Bei normalen Sachfragen antwortet das Hauptmodell zuerst aus seinem Wissen und
 sucht nicht mehr vorsorglich live in Wikipedia. Bei Unsicherheit kann es

@@ -9,6 +9,11 @@ const start = html.indexOf("  commandMenu.addEventListener('click'");
 const end = html.indexOf('  /* ── Send ── */', start);
 assert.ok(start >= 0 && end > start, 'command-menu script is present');
 
+test('main-model review command is available in the reminders menu', () => {
+  assert.match(html, /data-command="analysiere die letzten 2 Tage neu mit Hauptmodell"/);
+  assert.match(html, /Erinnerungen mit Hauptmodell neu analysieren/);
+});
+
 function setup() {
   const handlers = {};
   const documentHandlers = {};

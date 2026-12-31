@@ -8,7 +8,7 @@ import threading
 import types
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import numpy as np
 from fastapi.testclient import TestClient
@@ -395,14 +395,22 @@ class DatabaseIntegrationTests(unittest.TestCase):
         }).json()["token"]
         with patch.dict(os.environ, {"ICE_CPU_MODEL": ""}), \
              patch.object(server.llm_manager, "is_ready", return_value=True), \
-             patch("db.review.create_review", return_value=91) as create_review:
-            response = self.client.post("/v1/chat/completions", json={
-                "session_token": admin,
-                "messages": [{"role": "user", "content": "analysiere die letzten 2 Tage mit Hauptmodell neu"}],
-            })
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertIn("Hauptmodell", response.json()["choices"][0]["message"]["content"])
-        create_review.assert_called_once_with("admin", 2, "main")
+             patch("db.review.create_review", side_effect=[91, 92]) as create_review:
+            for command in (
+                "analysiere die letzten 2 Tage mit Hauptmodell neu",
+                "analysiere die letzten 2 Tage neu mit Hauptmodell",
+            ):
+                with self.subTest(command=command):
+                    response = self.client.post("/v1/chat/completions", json={
+                        "session_token": admin,
+                        "messages": [{"role": "user", "content": command}],
+                    })
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertIn("Hauptmodell", response.json()["choices"][0]["message"]["content"])
+        self.assertEqual(create_review.call_args_list, [
+            call("admin", 2, "main"),
+            call("admin", 2, "main"),
+        ])
 
     def test_general_pdc_question_does_not_start_a_live_search(self):
         admin = self.client.post("/auth/login", json={
