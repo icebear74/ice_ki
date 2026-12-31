@@ -59,6 +59,13 @@ Thinking ist zunächst eingeschaltet und lässt sich pro Browser umstellen.
 Der angezeigte Denktext stammt vom Modell und belegt keine tatsächliche
 Ausführung von Code oder Überprüfung von Fakten.
 
+Über **Befehle** neben dem Chat-Eingabefeld lassen sich Hilfe, Statistik,
+Recherche und Neuanalyse auswählen; Administratoren finden dort auch die
+Anreicherung und Benutzerverwaltung. Der gewählte Befehl erscheint zunächst
+im Eingabefeld. Thema, Zeitraum oder Analyse-ID bei Bedarf ergänzen und erst
+mit **Senden** ausführen. Insbesondere wird eine Analyse nicht allein durch
+die Auswahl im Menü angewendet.
+
 Der sichtbare Chatverlauf wird beim Neuladen nicht wiederhergestellt.
 Gesprächsprotokolle und erlernte Erinnerungen liegen in MariaDB und können
 persönliche Daten enthalten; Datenbank und Backups entsprechend schützen.

@@ -236,8 +236,68 @@
       border-top: 1px solid var(--surface2);
     }
 
+    #command-menu {
+      position: relative;
+      align-self: flex-end;
+    }
+    #command-menu summary {
+      list-style: none;
+      display: flex;
+      align-items: center;
+      height: 42px;
+      padding: 0 12px;
+      border: 1px solid #333650;
+      border-radius: 8px;
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+      font-size: 0.9rem;
+    }
+    #command-menu summary::-webkit-details-marker { display: none; }
+    #command-menu summary:hover, #command-menu[open] summary { border-color: var(--accent); }
+    .command-panel {
+      position: absolute;
+      bottom: 50px;
+      left: 0;
+      width: min(320px, calc(100vw - 20px));
+      max-height: min(65dvh, 500px);
+      overflow-y: auto;
+      padding: 12px;
+      border: 1px solid #333650;
+      border-radius: 10px;
+      background: var(--surface);
+      box-shadow: 0 8px 24px rgba(0,0,0,.4);
+      z-index: 10;
+    }
+    .command-panel p {
+      color: var(--text-muted);
+      font-size: 0.78rem;
+      line-height: 1.4;
+      margin-bottom: 8px;
+    }
+    .command-panel h2 {
+      color: var(--text-muted);
+      font-size: 0.78rem;
+      margin: 10px 0 4px;
+    }
+    .command-panel button {
+      display: block;
+      width: 100%;
+      padding: 8px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text);
+      cursor: pointer;
+      font: inherit;
+      font-size: 0.85rem;
+      text-align: left;
+    }
+    .command-panel button:hover, .command-panel button:focus-visible { background: var(--surface2); }
+
     #msg-input {
       flex: 1;
+      min-width: 0;
       background: var(--surface);
       border: 1px solid #333650;
       border-radius: 8px;
@@ -476,6 +536,28 @@
 <div id="chat" role="log" aria-live="polite" aria-label="Chatverlauf"></div>
 
 <div id="input-bar">
+  <details id="command-menu">
+    <summary>Befehle</summary>
+    <div class="command-panel">
+      <p>Befehl auswählen, bei Bedarf ergänzen und mit „Senden“ ausführen.</p>
+      <h2>Allgemein</h2>
+      <button type="button" data-command="hilfe">Hilfe anzeigen</button>
+      <button type="button" data-command="Statistik">Wissens- und Recherche-Statistik</button>
+      <h2>Recherche</h2>
+      <button type="button" data-command="informiere dich über &lt;Thema&gt;" data-select="&lt;Thema&gt;">Kleine Recherche</button>
+      <button type="button" data-command="informiere dich umfassend über &lt;Thema&gt;" data-select="&lt;Thema&gt;">Umfassende Recherche</button>
+      <h2>Erinnerungen</h2>
+      <button type="button" data-command="analysiere die letzten 2 Tage neu" data-select="2">Erinnerungen neu analysieren</button>
+      <button type="button" data-command="Analyse Status">Letzte Analyse und Vorschläge anzeigen</button>
+      <button type="button" data-command="Analyse Status &lt;ID&gt;" data-select="&lt;ID&gt;">Bestimmte Analyse anzeigen</button>
+      <button type="button" data-command="Analyse anwenden &lt;ID&gt;" data-select="&lt;ID&gt;">Analyse nach Prüfung bestätigen</button>
+      <div id="admin-commands" class="hidden">
+        <h2>Administration</h2>
+        <button type="button" data-command="anreicherung starten">Anreicherung starten</button>
+        <button type="button" data-action="create-user">Benutzer anlegen</button>
+      </div>
+    </div>
+  </details>
   <textarea id="msg-input" rows="1" placeholder="Nachricht eingeben…" aria-label="Nachricht"></textarea>
   <button id="send-btn" aria-label="Senden">Senden</button>
 </div>
@@ -504,6 +586,8 @@
   const chat         = document.getElementById('chat');
   const input        = document.getElementById('msg-input');
   const sendBtn      = document.getElementById('send-btn');
+  const commandMenu  = document.getElementById('command-menu');
+  const adminCommands = document.getElementById('admin-commands');
   const statusEl     = document.getElementById('model-status');
   const userLabel    = document.getElementById('user-label');
   const logoutBtn    = document.getElementById('logout-btn');
@@ -579,6 +663,8 @@
 
   /* ── Overlay helpers ── */
   function showLogin() {
+    commandMenu.open = false;
+    adminCommands.classList.add('hidden');
     cardLogin.classList.remove('hidden');
     cardSetpw.classList.add('hidden');
     loginErr.textContent = '';
@@ -598,6 +684,7 @@
     overlay.classList.add('hidden');
     userLabel.textContent = s.username + (s.role === 'admin' ? ' ★' : '');
     createUserBtn.classList.toggle('hidden', s.role !== 'admin');
+    adminCommands.classList.toggle('hidden', s.role !== 'admin');
   }
 
   /* ── Init: check saved session ── */
@@ -830,11 +917,56 @@
     return wrap;
   }
 
+  commandMenu.addEventListener('click', e => {
+    const button = e.target.closest('button');
+    if (!button) return;
+    if (button.dataset.action === 'create-user') {
+      commandMenu.open = false;
+      createUserBtn.click();
+      return;
+    }
+    if (!button.dataset.command) return;
+    if (input.value.trim() && !confirm('Den vorhandenen Nachrichtenentwurf durch den Befehl ersetzen?')) return;
+    input.value = button.dataset.command;
+    input.dispatchEvent(new Event('input'));
+    commandMenu.open = false;
+    input.focus();
+    const selection = button.dataset.select;
+    if (selection) {
+      const start = input.value.indexOf(selection);
+      if (start >= 0) input.setSelectionRange(start, start + selection.length);
+    }
+  });
+  document.addEventListener('click', e => {
+    if (!commandMenu.contains(e.target)) commandMenu.open = false;
+  });
+  commandMenu.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && commandMenu.open) {
+      commandMenu.open = false;
+      commandMenu.querySelector('summary').focus();
+    }
+  });
+
+  function isIncompleteCommand(text) {
+    const analysis = /^analyse\s+(status|anwenden)(?:\s+(.+))?$/i.exec(text);
+    if (analysis) {
+      if (!analysis[2]) return analysis[1].toLowerCase() === 'anwenden';
+      return !/^\d+$/.test(analysis[2]);
+    }
+    return /^informier(?:e)?\s+dich\s+(?:umfassend\s+)?über(?:\s+<Thema>)?$/i.test(text);
+  }
+
   /* ── Send ── */
   async function send() {
     if (!session || !session.token) { showLogin(); return; }
+    if (sendBtn.disabled) return;
     const text = input.value.trim();
     if (!text) return;
+    if (isIncompleteCommand(text)) {
+      alert('Bitte zuerst das Thema beziehungsweise die Analyse-ID eintragen.');
+      input.focus();
+      return;
+    }
 
     input.value = '';
     input.style.height = '';
