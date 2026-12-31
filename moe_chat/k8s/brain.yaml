@@ -4,6 +4,7 @@ metadata:
   name: ice-brain-config
   namespace: moe-chat
 data:
+  background-research: "1"
   system-prompt: >-
     Antworte grundsätzlich auf Deutsch, sofern nicht ausdrücklich eine andere
     Sprache gewünscht wird. Antworte präzise. Prüfe bei komplexen Aufgaben
@@ -96,6 +97,13 @@ spec:
               value: http://127.0.0.1:8080
             - name: ICE_REMOTE_LLM_MODEL
               value: qwen3-30b-a3b
+            - name: ICE_CPU_MODEL
+              value: Qwen/Qwen2.5-0.5B-Instruct
+            - name: ICE_BACKGROUND_RESEARCH
+              valueFrom:
+                configMapKeyRef:
+                  name: ice-brain-config
+                  key: background-research
             - name: ICE_REQUIRE_AUTH
               value: "1"
             - name: ICE_DB_PRECREATED

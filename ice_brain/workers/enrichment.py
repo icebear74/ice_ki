@@ -1,23 +1,17 @@
 """
 Enrichment-Worker – Background Knowledge Enrichment Loop.
 
-Für jeden unangereicherten user_memory-Eintrag (enriched=FALSE) mit
-relevanter Kategorie und ausreichender Wichtigkeit:
-1. Main-LLM gibt Wikipedia-Suchbegriffe vor (JSON-Array, max 3)
-2. wikipedia.wiki_search() wird für jeden Begriff aufgerufen
-3. Treffer werden in memory_knowledge_link verknüpft
-4. Eintrag wird als enriched=TRUE markiert
-5. keywords-Feld im wiki_cache wird vom Main-LLM befüllt
-
-Der Worker läuft als asyncio-Background-Task, prüft alle 30 Minuten und
-überspringt den Lauf falls das Main-LLM gerade belegt ist.
+Für passende Erinnerungen ermittelt das Hintergrundmodell kurze Themen,
+ruft Wikipedia-Artikel und ausgewählte verlinkte Artikel ab und verknüpft
+die Quellen mit der Erinnerung. Im integrierten Deployment läuft das Modell
+auf der CPU. Fehlerhafte Abrufe bleiben für einen späteren Versuch vorgemerkt.
 
 Konfiguration
 -------------
 MAX_ENRICHMENTS_PER_RUN     – wie viele Einträge pro Durchlauf verarbeitet werden
 MAX_WIKI_QUERIES_PER_FACT   – maximale Wikipedia-Abfragen pro Fakt
 MIN_IMPORTANCE_TO_ENRICH    – minimale Wichtigkeit für Anreicherung
-ENRICHMENT_INTERVAL_SECONDS – Pause zwischen zwei Läufen (Standard: 30 Minuten)
+ENRICHMENT_INTERVAL_SECONDS – Pause zwischen zwei Läufen (Standard: 5 Minuten)
 """
 
 from __future__ import annotations
@@ -25,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 from typing import TYPE_CHECKING
 
@@ -40,7 +35,8 @@ MAX_ENRICHMENTS_PER_RUN: int = 5
 MAX_WIKI_QUERIES_PER_FACT: int = 3
 MAX_WIKI_RESULTS_PER_TERM: int = 3  # Wikipedia results fetched per search term
 MIN_IMPORTANCE_TO_ENRICH: float = 0.5
-ENRICHMENT_INTERVAL_SECONDS: int = 30 * 60  # 30 Minuten
+ENRICHMENT_INTERVAL_SECONDS: int = 5 * 60
+MAX_RELATED_ARTICLES: int = 3
 
 _ENRICHABLE_CATEGORIES = {"preference", "hobby", "personal", "experience"}
 _ENRICHABLE_RELATION_TYPES = {"partner", "family", "colleague"}
@@ -52,10 +48,22 @@ most relevant for enriching that fact with background knowledge.
 
 Rules:
 - Output ONLY the JSON array – no prose, no markdown fences.
-- Each term should be a concise German search query (1-4 words).
+- Each term must be an exact short topic phrase from the fact itself (1-4 words).
+- Never include a person's name, pronouns, personal details, or the user's identity.
+- For medical facts return only the condition name, never the surrounding personal statement.
+- Example: "Mag Achterbahnen im Europa-Park" -> ["Achterbahnen", "Europa-Park"].
 - If no Wikipedia enrichment makes sense, output an empty array: []
 
 Fact: {fact}
+"""
+
+_RELATED_TERMS_PROMPT = """\
+Choose up to {max_terms} Wikipedia article titles from the list that give useful \
+background about the topic "{topic}". For a theme park prefer individual rides \
+and roller coasters; for a medical condition prefer relevant general medical \
+topics. Select only exact titles from the list. Return only a JSON array, or [].
+
+Article titles: {titles}
 """
 
 _KEYWORDS_PROMPT = """\
@@ -64,6 +72,15 @@ describe its main topics. Output them as a comma-separated list only – no pros
 
 Summary: {summary}
 """
+
+def _parse_string_list(raw: str) -> list[str]:
+    raw = re.sub(r"<think>.*?(?:</think>|$)", "", raw, flags=re.DOTALL).strip()
+    if raw.startswith("```"):
+        raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.IGNORECASE).strip()
+    result = json.loads(raw)
+    if not isinstance(result, list) or not all(isinstance(item, str) for item in result):
+        raise ValueError("Research model must return an array of strings")
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -76,6 +93,9 @@ def enrich_pending_memories(llm_manager: "LLMManager") -> None:
     Designed to be called from a background thread / asyncio executor.
     Never raises – all errors are logged.
     """
+    if os.environ.get("ICE_BACKGROUND_RESEARCH", "1") != "1":
+        logger.info("Background research disabled.")
+        return
     if not llm_manager.is_ready("main"):
         logger.info("Enrichment skipped – main model not loaded.")
         return
@@ -106,10 +126,11 @@ def _run_enrichment(llm_manager: "LLMManager") -> None:
         placeholders = ",".join(["%s"] * len(_ENRICHABLE_CATEGORIES))
         cursor.execute(
             f"SELECT id, content, category FROM user_memory "  # noqa: S608
-            f"WHERE enriched = FALSE "
+            f"WHERE research_version < 1 "
             f"AND category IN ({placeholders}) "
             f"AND importance >= %s "
             f"AND (expires_at IS NULL OR expires_at > NOW()) "
+            f"ORDER BY research_attempted_at IS NOT NULL, research_attempted_at, id "
             f"LIMIT %s",
             (*_ENRICHABLE_CATEGORIES, MIN_IMPORTANCE_TO_ENRICH, MAX_ENRICHMENTS_PER_RUN),
         )
@@ -124,6 +145,15 @@ def _run_enrichment(llm_manager: "LLMManager") -> None:
     for memory_id, content, category in rows:
         success = False
         try:
+            with get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "UPDATE user_memory SET research_attempted_at = NOW() "
+                    "WHERE id = %s AND BINARY content = BINARY %s",
+                    (memory_id, content),
+                )
+                conn.commit()
+                cursor.close()
             success = _enrich_single(llm_manager, memory_id, content)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Enrichment failed for memory id=%d: %s", memory_id, exc)
@@ -138,8 +168,9 @@ def _run_enrichment(llm_manager: "LLMManager") -> None:
             with _gc() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
-                    "UPDATE user_memory SET enriched = TRUE, enriched_at = NOW() WHERE id = %s",
-                    (memory_id,),
+                    "UPDATE user_memory SET enriched = TRUE, enriched_at = NOW(), research_version = 1 "
+                    "WHERE id = %s AND BINARY content = BINARY %s",
+                    (memory_id, content),
                 )
                 conn.commit()
                 cursor.close()
@@ -306,87 +337,66 @@ def _link_relation_memory_to_cache(rm_id: int, cache_id: int) -> bool:
 
 
 def _enrich_single(llm_manager: "LLMManager", memory_id: int, content: str) -> bool:
-    """Enrich a single memory entry with Wikipedia knowledge.
-
-    Returns True if enrichment completed successfully (search terms obtained and
-    Wikipedia was queried), False if it had to abort early due to an error.
-    """
+    """Fetch grounded topics and a small set of related public articles."""
     from models import ChatMessage  # noqa: PLC0415
-    from tools.wikipedia import wiki_search  # noqa: PLC0415
+    from tools.wikipedia import research_article  # noqa: PLC0415
 
-    # Step 1: Ask main LLM for relevant search terms
-    prompt = _SEARCH_TERMS_PROMPT.format(
-        max_terms=MAX_WIKI_QUERIES_PER_FACT,
-        fact=content,
-    )
-    try:
+    def ask(prompt: str) -> list[str]:
         raw = llm_manager.chat_completion(
-            model_name="main",
-            messages=[ChatMessage(role="user", content=prompt)],
-            temperature=0.0,
-            max_tokens=512,
+            model_name="main", messages=[ChatMessage(role="user", content=prompt)],
+            temperature=0.0, max_tokens=512,
         )
-        # Strip <think>…</think> reasoning blocks emitted by some models.
-        raw = re.sub(r"<think>.*?(?:</think>|$)", "", raw, flags=re.DOTALL).strip()
-        # Some models return only a think-block with no actual output – treat as no terms.
-        if not raw:
-            search_terms: list[str] = []
-        else:
-            search_terms = json.loads(raw)
-            if not isinstance(search_terms, list):
-                search_terms = []
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Could not get search terms for memory id=%d: %s", memory_id, exc)
-        return False
+        return _parse_string_list(raw)
 
-    search_terms = [str(t) for t in search_terms if t][:MAX_WIKI_QUERIES_PER_FACT]
-    if not search_terms:
-        # LLM explicitly decided that no Wikipedia lookup is useful for this fact.
-        # Mark as enriched=TRUE so we don't retry endlessly.
-        logger.info(
-            "Enrichment: LLM returned no search terms for memory id=%d – marking as enriched (no wiki needed).",
-            memory_id,
-        )
-        return True
+    terms = ask(_SEARCH_TERMS_PROMPT.format(
+        max_terms=MAX_WIKI_QUERIES_PER_FACT, fact=content,
+    ))
+    # Never send the full personal statement or model-invented terms.
+    def normalize(text: str) -> str:
+        return re.sub(r"[^\w]+", " ", text.casefold()).strip()
 
-    logger.info("Enrichment: memory id=%d → search terms: %s", memory_id, search_terms)
+    normalized_fact = normalize(content)
+    grounded_terms = [
+        term.strip() for term in terms
+        if 2 <= len(term.strip()) <= 80
+        and len(term.split()) <= 4
+        and normalize(term)
+        and normalize(term) != normalized_fact
+        and f" {normalize(term)} " in f" {normalized_fact} "
+    ]
+    if terms and not grounded_terms:
+        raise ValueError("CPU model returned no search terms grounded in the memory")
+    terms = list(dict.fromkeys(grounded_terms))[:MAX_WIKI_QUERIES_PER_FACT]
+    seen: set[str] = set()
 
-    # Step 2: Search Wikipedia for each term and link results
-    wiki_hits = 0    # total Wikipedia results found across all terms
-    links_saved = 0  # how many were successfully written to the DB
-    for term in search_terms:
-        try:
-            results = wiki_search(term, limit=MAX_WIKI_RESULTS_PER_TERM)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("wiki_search failed for term %r: %s", term, exc)
+    def save_article(article: dict) -> None:
+        cache_id = _get_or_create_cache_id(article, memory_id)
+        if cache_id is None or not _link_memory_to_cache(memory_id, cache_id, content):
+            raise RuntimeError(f"Unable to link research to memory {memory_id}")
+        _store_chunks_for_result(cache_id, article)
+
+    for term in terms:
+        article = research_article(term)
+        if article is None:
             continue
-
-        logger.debug("Enrichment: term %r → %d Wikipedia result(s)", term, len(results))
-        for result in results:
-            wiki_hits += 1
-            cache_id = _get_or_create_cache_id(result, memory_id)
-            if cache_id is None:
-                logger.warning(
-                    "Enrichment: could not get/create cache entry for %r (memory id=%d) – DB write failed?",
-                    result.get("title"), memory_id,
-                )
+        if article["title"] in seen:
+            continue
+        seen.add(article["title"])
+        save_article(article)
+        links = article.get("links", [])[:200]
+        if not links:
+            continue
+        selected = ask(_RELATED_TERMS_PROMPT.format(
+            max_terms=MAX_RELATED_ARTICLES, topic=article["title"],
+            titles=json.dumps(links, ensure_ascii=False),
+        ))
+        for title in list(dict.fromkeys(t for t in selected if t in links))[:MAX_RELATED_ARTICLES]:
+            if title in seen:
                 continue
-            logger.debug("Enrichment: memory id=%d ↔ wiki_cache id=%d (%r)", memory_id, cache_id, result.get("title"))
-            # Store article chunks with embeddings (idempotent)
-            _store_chunks_for_result(cache_id, result)
-            if _link_memory_to_cache(memory_id, cache_id):
-                links_saved += 1
-            _fill_cache_keywords(llm_manager, cache_id, result.get("summary", ""))
-
-    # If Wikipedia returned results but nothing could be saved, the DB writes
-    # all failed → report failure so the record stays unenriched and is retried.
-    if wiki_hits > 0 and links_saved == 0:
-        logger.warning(
-            "Enrichment: %d Wikipedia hit(s) found but no links saved for memory id=%d – will retry.",
-            wiki_hits, memory_id,
-        )
-        return False
-
+            related = research_article(title)
+            if related is not None and related["title"] not in seen:
+                seen.add(related["title"])
+                save_article(related)
     return True
 
 
@@ -434,7 +444,7 @@ def _get_or_create_cache_id(entry: dict, source_memory_id: int | None = None) ->
         return None
 
 
-def _link_memory_to_cache(memory_id: int, cache_id: int) -> bool:
+def _link_memory_to_cache(memory_id: int, cache_id: int, content: str) -> bool:
     """Insert a memory_knowledge_link row (ignore duplicates).
 
     Returns True when a row was actually inserted (or already existed as a
@@ -446,24 +456,20 @@ def _link_memory_to_cache(memory_id: int, cache_id: int) -> bool:
         with get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "INSERT IGNORE INTO memory_knowledge_link (memory_id, cache_id) "
-                "VALUES (%s, %s)",
-                (memory_id, cache_id),
+                "INSERT INTO memory_knowledge_link (memory_id, cache_id) "
+                "SELECT id, %s FROM user_memory WHERE id = %s AND BINARY content = BINARY %s "
+                "ON DUPLICATE KEY UPDATE relevance = relevance",
+                (cache_id, memory_id, content),
             )
             conn.commit()
-            affected = cursor.rowcount  # 1 = inserted, 0 = duplicate or FK-violation (IGNORE)
-            cursor.close()
-        if affected == 0:
-            # No FK constraints in this DB, so 0 rows = the link already exists (duplicate).
-            # This is not an error – treat as success so partially-enriched memories can
-            # be finalised on the next run instead of retrying forever.
-            logger.debug(
-                "_link_memory_to_cache: link memory_id=%d ↔ cache_id=%d already exists (duplicate, skipped)",
-                memory_id, cache_id,
+            cursor.execute(
+                "SELECT 1 FROM memory_knowledge_link l JOIN user_memory m ON m.id = l.memory_id "
+                "WHERE l.memory_id = %s AND l.cache_id = %s AND BINARY m.content = BINARY %s",
+                (memory_id, cache_id, content),
             )
-            return True
-        logger.info("memory_knowledge_link saved: memory_id=%d ↔ cache_id=%d", memory_id, cache_id)
-        return True
+            exists = cursor.fetchone() is not None
+            cursor.close()
+        return exists
     except Exception as exc:  # noqa: BLE001
         logger.error("_link_memory_to_cache error (memory_id=%d, cache_id=%d): %s", memory_id, cache_id, exc)
         return False

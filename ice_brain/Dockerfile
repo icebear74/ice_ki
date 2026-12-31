@@ -12,7 +12,7 @@ RUN pip install --no-cache-dir 'https://download.pytorch.org/whl/cpu/torch-2.12.
     && mkdir -p /tmp/ice-brain /data/huggingface \
     && chown -R 10001:10001 /tmp/ice-brain /data
 RUN useradd --system --uid 10001 --home-dir /tmp/ice-brain --no-create-home --shell /usr/sbin/nologin ice-brain
-COPY server.py models.py llm_manager.py remote_llm.py router.py /app/
+COPY server.py models.py llm_manager.py remote_llm.py cpu_llm.py router.py /app/
 COPY config.runtime.py /app/config.py
 COPY db /app/db
 COPY tools /app/tools

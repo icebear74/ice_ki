@@ -502,6 +502,16 @@ def _upsert_fact(cursor, user_id: str, fact: dict) -> int | None:
         logger.debug("_upsert_fact: embedding failed (non-fatal): %s", exc)
 
     if existing_id is not None:
+        cursor.execute(
+            "DELETE l FROM memory_knowledge_link l JOIN user_memory m ON m.id = l.memory_id "
+            "WHERE m.id = %s AND m.user_id = %s AND BINARY m.content <> BINARY %s",
+            (existing_id, user_id, fact["content"]),
+        )
+        cursor.execute(
+            "UPDATE user_memory SET enriched = FALSE, enriched_at = NULL, research_version = 0, research_attempted_at = NULL "
+            "WHERE id = %s AND user_id = %s AND BINARY content <> BINARY %s",
+            (existing_id, user_id, fact["content"]),
+        )
         # Update the existing row; also correct the category in case an old
         # fact was stored under the wrong category (e.g. location → preference).
         if embedding_text:
@@ -606,7 +616,8 @@ def delete_memory(memory_id: int, user_id: str | None = None) -> bool:
                 "AND NOT EXISTS ("
                 "    SELECT 1 FROM memory_knowledge_link mkl2 "
                 "    WHERE mkl2.cache_id = mkl.cache_id AND mkl2.memory_id != %s"
-                ")",
+                ") AND NOT EXISTS (SELECT 1 FROM relation_knowledge_link rkl WHERE rkl.cache_id = mkl.cache_id) "
+                "AND NOT EXISTS (SELECT 1 FROM research_job_articles rja WHERE rja.cache_id = mkl.cache_id)",
                 (memory_id, memory_id),
             )
             orphan_cache_ids = [row[0] for row in cursor.fetchall()]
@@ -764,6 +775,10 @@ def extract_memories_sync(
         return
 
     try:
+        wait_until_ready = getattr(llm_manager, "wait_until_ready", None)
+        if wait_until_ready and not wait_until_ready(600):
+            logger.warning("Memory extraction skipped: CPU model was not ready within ten minutes.")
+            return
         if not llm_manager.is_ready("router") and not llm_manager.is_ready("main"):
             logger.info("Memory extraction skipped – no model available.")
             return
@@ -893,10 +908,10 @@ _SEMANTIC_MIN_SCORE = 0.30   # minimum cosine similarity to include
 
 
 def semantic_recall(user_id: str, user_message: str, limit: int = _SEMANTIC_RECALL_LIMIT) -> list[dict]:
-    """Semantic vector search across user_memory, relation_memory, and wiki_chunks.
+    """Semantic vector search across user_memory and relation_memory.
 
     Returns up to *limit* results sorted by score descending.
-    Each result has: source ('user_memory'|'relation_memory'|'wiki'), content,
+    Each result has: source ('user_memory'|'relation_memory'), content,
     category, score, and optional extra fields.
 
     Returns [] on error or when no embeddings are available.
@@ -962,23 +977,6 @@ def semantic_recall(user_id: str, user_message: str, limit: int = _SEMANTIC_RECA
     except Exception as exc:  # noqa: BLE001
         logger.debug("semantic_recall: relation_memory search failed: %s", exc)
 
-    # ── wiki_chunks ───────────────────────────────────────────────────────────
-    try:
-        from db.wiki import search_wiki_chunks  # noqa: PLC0415
-        wiki_results = search_wiki_chunks(user_message, limit=limit)
-        for r in wiki_results:
-            if r.get("score", 0) >= _SEMANTIC_MIN_SCORE:
-                candidates.append((r["score"], {
-                    "source": "wiki",
-                    "id": r["id"],
-                    "category": "knowledge",
-                    "content": r["content"],
-                    "title": r.get("title", ""),
-                    "importance": r.get("score", 0.5),
-                }))
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("semantic_recall: wiki search failed: %s", exc)
-
     # Sort and filter
     candidates.sort(key=lambda x: x[0], reverse=True)
     results = [
@@ -1022,8 +1020,10 @@ def load_memories_for_prompt(user_id: str, user_message: str = "") -> str:
 
         # ── 2. Semantic recall for contextual memories ─────────────────────
         semantic_entries: list[str] = []
+        research_entries: list[str] = []
         if user_message:
             recalled = semantic_recall(user_id, user_message)
+            memory_ids = [item["id"] for item in recalled if item["source"] == "user_memory"]
             for item in recalled:
                 source = item["source"]
                 content = item["content"]
@@ -1037,6 +1037,23 @@ def load_memories_for_prompt(user_id: str, user_message: str = "") -> str:
                     semantic_entries.append(f"- [Wiki: {title}] {content[:200]}")
                 else:
                     semantic_entries.append(f"- {content} [{category}]")
+            if memory_ids:
+                placeholders = ",".join(["%s"] * len(memory_ids))
+                with get_connection() as conn:
+                    cursor = conn.cursor()
+                    cursor.execute(
+                        "SELECT DISTINCT w.title, w.summary, w.source_url "
+                        "FROM memory_knowledge_link l "
+                        "JOIN user_memory m ON m.id = l.memory_id "
+                        "JOIN wiki_cache w ON w.id = l.cache_id "
+                        f"WHERE m.user_id = %s AND m.id IN ({placeholders}) "
+                        "AND (m.expires_at IS NULL OR m.expires_at > NOW()) "
+                        "ORDER BY w.title LIMIT 4",
+                        (user_id, *memory_ids),
+                    )
+                    for title, summary, url in cursor.fetchall():
+                        research_entries.append(f"- {title}: {summary[:500]} (Quelle: {url or 'Wikipedia'})")
+                    cursor.close()
         else:
             # Fallback: top memories by importance when no message available
             with get_connection() as conn:
@@ -1067,6 +1084,12 @@ def load_memories_for_prompt(user_id: str, user_message: str = "") -> str:
         if semantic_entries:
             parts.append("\n🧠 Relevante Erinnerungen:")
             parts.extend(semantic_entries)
+        if research_entries:
+            parts.append(
+                "\n📚 Hintergrundwissen zu relevanten Erinnerungen "
+                "(Wikipedia, allgemeine Information; keine Aussage über den Benutzer):"
+            )
+            parts.extend(research_entries)
 
         return "\n".join(parts)
 

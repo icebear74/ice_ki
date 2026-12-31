@@ -36,6 +36,8 @@ _EXPECTED_TABLES = {
     "relation_knowledge_link",
     "image_cache",
     "image_reference",
+    "research_jobs",
+    "research_job_articles",
 }
 
 _SCHEMA_FILE = Path(__file__).parent / "schema.sql"
@@ -147,6 +149,16 @@ _EMBEDDING_COLUMNS: list[tuple[str, str]] = [
 # Extra nullable columns added after initial schema release – migrated idempotently.
 # Each entry: (table, column, column_definition)
 _EXTRA_COLUMNS: list[tuple[str, str, str]] = [
+    (
+        "user_memory",
+        "research_version",
+        "SMALLINT NOT NULL DEFAULT 0",
+    ),
+    (
+        "user_memory",
+        "research_attempted_at",
+        "TIMESTAMP NULL",
+    ),
     (
         "wiki_cache",
         "source_memory_id",

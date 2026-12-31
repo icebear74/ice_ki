@@ -5,10 +5,13 @@
 Diese Variante verbindet die ice_brain-Oberfläche, benutzergetrennte
 Erinnerungen und Recherche mit dem MoE. Der Modellserver und ice_brain laufen
 im selben Pod; nur ice_brain ist über Port 30862 erreichbar. Der Modellserver
-lauscht ausschließlich auf `127.0.0.1` im Pod. Für Chat, Router,
-Erinnerungsextraktion und Hintergrundjobs wird dasselbe Modell verwendet;
-Embeddings laufen auf der CPU. Modellanfragen werden serialisiert, sodass
-Hintergrundaufgaben eine Chatantwort verzögern können.
+lauscht ausschließlich auf `127.0.0.1` im Pod. Das MoE beantwortet Chats;
+Embeddings laufen auf der CPU. Das kleine Modell `Qwen/Qwen2.5-0.5B-Instruct` übernimmt auf der CPU
+Klassifizierung, Erinnerungsextraktion und Hintergrundjobs. Es wird beim ersten
+Start zusätzlich heruntergeladen und benötigt Arbeitsspeicher; das MoE auf der
+GPU wird dafür nicht verwendet. Solange das CPU-Modell lädt oder nicht verfügbar
+ist, fallen diese Hintergrundfunktionen aus; fehlgeschlagene Ladevorgänge werden
+alle fünf Minuten erneut versucht.
 
 Voraussetzungen sind ein **x86-64**-Node mit P100, k3s und NVIDIA-Runtime wie
 unten beschrieben, MariaDB **ab 11.7**, das Kommando `mariadb` oder `mysql`
@@ -71,6 +74,33 @@ kubectl -n moe-chat get pods
 kubectl -n moe-chat logs -f deployment/moe-chat -c brain
 kubectl -n moe-chat logs -f deployment/moe-chat -c server
 ```
+
+### Hintergrundrecherche
+
+Etwa alle fünf Minuten werden bis zu fünf passende persönliche Erinnerungen
+recherchiert. Das CPU-Modell schlägt kurze Begriffe aus der Erinnerung vor;
+zu gefundenen Wikipedia-Artikeln wählt es bis zu drei tatsächlich verlinkte
+Artikel für weiteres Hintergrundwissen. Das Ergebnis wird mit der Erinnerung
+verknüpft und bei passenden späteren Gesprächen als **allgemeines**, quellen-
+belegtes Wissen eingeblendet. Bestehende Erinnerungen werden ebenfalls einmal
+berücksichtigt; geänderte Erinnerungen erneut. Die Auswahl ist modellabhängig
+und kann unvollständig oder falsch sein, insbesondere bei medizinischen Themen.
+
+**Datenschutz:** Die vorgeschlagenen Suchbegriffe werden an die deutsche
+Wikipedia übertragen; auch Gesundheitsbegriffe können dabei sein. Der vollständige
+Erinnerungstext wird nicht absichtlich als Anfrage gesendet, die automatische
+Auswahl ist aber kein zuverlässiger Anonymisierungsfilter. Wikipedia sieht
+außerdem die öffentliche IP-Adresse. Mit `background-research: "0"` in der
+ConfigMap-Vorlage `k8s/brain.yaml` und erneutem Deploy lässt sich diese
+Hintergrundrecherche abschalten.
+
+Im Chat sind außerdem `informiere dich über Europa-Park` (bis zu vier Artikel,
+eine Linkebene) und `informiere dich umfassend über Europa-Park` (bis zu neun
+Artikel, zwei Linkebenen) möglich. Das Thema muss ein Wikipedia-Titel oder eine
+Weiterleitung sein. Die Aufträge laufen unabhängig von der automatischen
+Anreicherung und bleiben bei einem Neustart erhalten; `Statistik` zeigt
+Erinnerungen, verknüpfte Quellen und die letzten fünf Aufträge mit Status.
+„Umfassend“ bezeichnet diese begrenzte Recherche, keine vollständige Abdeckung.
 
 **Sicherheit:** Die Oberfläche verlangt ein Passwort, bietet aber kein TLS.
 Nur in einem vertrauenswürdigen, abgesicherten Netz verwenden; für Zugriff

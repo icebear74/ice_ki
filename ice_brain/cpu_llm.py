@@ -1,0 +1,59 @@
+"""Small CPU-only model for routing and background tasks."""
+
+import logging
+import threading
+
+logger = logging.getLogger(__name__)
+
+
+class CpuLLMManager:
+    def __init__(self, model_id: str, threads: int = 4) -> None:
+        self.model_id = model_id
+        self.threads = threads
+        self.lock = threading.Lock()
+        self.ready = threading.Event()
+        self.model = None
+        self.tokenizer = None
+
+    def load(self) -> None:
+        with self.lock:
+            if self.model is not None:
+                return
+            import torch
+            from transformers import AutoModelForCausalLM, AutoTokenizer
+
+            torch.set_num_threads(self.threads)
+            tokenizer = AutoTokenizer.from_pretrained(self.model_id)
+            model = AutoModelForCausalLM.from_pretrained(self.model_id)
+            model.to("cpu")
+            model.eval()
+            self.tokenizer = tokenizer
+            self.model = model
+            self.ready.set()
+            logger.info("CPU background model loaded: %s", self.model_id)
+
+    def wait_until_ready(self, timeout: float) -> bool:
+        return self.ready.wait(timeout)
+
+    def is_ready(self, model_name: str) -> bool:
+        return model_name in ("main", "router") and self.model is not None
+
+    def chat_completion(self, model_name, messages, temperature=0.0, max_tokens=512):
+        if not self.is_ready(model_name):
+            raise RuntimeError("CPU background model is not ready")
+        import torch
+
+        with self.lock:
+            inputs = self.tokenizer.apply_chat_template(
+                [{"role": m.role, "content": m.content} for m in messages],
+                tokenize=True, add_generation_prompt=True, return_tensors="pt", return_dict=False,
+            )
+            with torch.inference_mode():
+                output = self.model.generate(
+                    inputs, max_new_tokens=max_tokens, do_sample=temperature > 0,
+                    **({"temperature": temperature} if temperature > 0 else {}),
+                    pad_token_id=self.tokenizer.eos_token_id,
+                )
+            return self.tokenizer.decode(
+                output[0, inputs.shape[-1]:], skip_special_tokens=True,
+            ).strip()

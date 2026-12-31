@@ -48,7 +48,7 @@ class FakeModel(BaseHTTPRequestHandler):
             intent = "web_search" if "aktuell" in question else "general"
             content = json.dumps({"intent": intent, "confidence": 0.99, "entities": {"topic": "Test"}})
         elif "memory extraction assistant" in system:
-            content = json.dumps({"facts": [{"subject": "user", "category": "preference", "content": "Mag Tee"}]})
+            content = json.dumps({"facts": [{"subject": "user", "category": "preference", "content": "Mag grünen Tee"}]})
         else:
             content = "Antwort"
         self.wfile.write(json.dumps({"choices": [{"message": {"content": content}}]}).encode())
@@ -112,12 +112,62 @@ class DatabaseIntegrationTests(unittest.TestCase):
             tokens[username] = login.json()["token"]
 
         extract_memories_sync("alice", "Ich mag Tee", server.llm_manager)
-        self.assertTrue(any(row["content"] == "Mag Tee" for row in semantic_recall("alice", "Tee")))
-        self.assertFalse(any(row["content"] == "Mag Tee" for row in semantic_recall("bob", "Tee")))
+        self.assertTrue(any(row["content"] == "Mag grünen Tee" for row in semantic_recall("alice", "Tee")))
+        self.assertFalse(any(row["content"] == "Mag grünen Tee" for row in semantic_recall("bob", "Tee")))
 
         with get_connection() as conn:
             cursor = conn.cursor()
+            cursor.execute("SELECT id FROM user_memory WHERE user_id = 'alice' AND content = 'Mag grünen Tee'")
+            memory_id = cursor.fetchone()[0]
             cursor.execute("INSERT INTO user_memory (user_id, category, content, is_core) VALUES ('alice', 'preference', 'ALICE-FACT', TRUE), ('bob', 'preference', 'BOB-FACT', TRUE)")
+            conn.commit()
+            cursor.close()
+
+        from db.memory import load_memories_for_prompt, _upsert_fact
+        from workers.enrichment import _enrich_single
+        manager = types.SimpleNamespace(chat_completion=lambda **kwargs: '["Tee"]' if "Fact:" in kwargs["messages"][0].content else "[]")
+        article = {"title": "Tee", "summary": "Allgemeines Wissen über Tee", "full_text": "Tee", "source_url": "https://de.wikipedia.org/wiki/Tee", "links": []}
+        with patch("tools.wikipedia.research_article", return_value=article), \
+             patch("workers.enrichment._store_chunks_for_result"):
+            self.assertTrue(_enrich_single(manager, memory_id, "Mag grünen Tee"))
+        recalled = [{"id": memory_id, "source": "user_memory", "content": "Mag grünen Tee", "category": "preference"}]
+        with patch("db.memory.semantic_recall", return_value=recalled):
+            self.assertIn("Allgemeines Wissen über Tee", load_memories_for_prompt("alice", "Tee"))
+            self.assertNotIn("Allgemeines Wissen über Tee", load_memories_for_prompt("bob", "Tee"))
+        command = {
+            "session_token": tokens["alice"],
+            "messages": [{"role": "user", "content": "informiere dich umfassend über Tee"}],
+            "stream": True,
+        }
+        response = self.client.post("/v1/chat/completions", json=command)
+        self.assertIn("vorgemerkt", response.json()["choices"][0]["message"]["content"])
+        from workers.research import run_next_job
+        job_manager = types.SimpleNamespace(is_ready=lambda role: True, chat_completion=lambda *args, **kwargs: "[]")
+        with patch("tools.wikipedia.research_article", return_value=article), \
+             patch("workers.enrichment._store_chunks_for_result"):
+            self.assertTrue(run_next_job(job_manager))
+        command["messages"] = [{"role": "user", "content": "Statistik"}]
+        self.assertIn("Tee: fertig", self.client.post("/v1/chat/completions", json=command).json()["choices"][0]["message"]["content"])
+        command["session_token"] = tokens["bob"]
+        self.assertNotIn("Tee: fertig", self.client.post("/v1/chat/completions", json=command).json()["choices"][0]["message"]["content"])
+        from db.research import context_for_message
+        self.assertIn("Allgemeines Wissen über Tee", context_for_message("alice", "Erzähl mir von Tee"))
+        self.assertEqual("", context_for_message("bob", "Erzähl mir von Tee"))
+        from tools.wikipedia import wiki_live_lookup_by_title
+        summary = {"title": "Tee", "extract": "Aktualisierter Tee-Artikel", "content_urls": {"desktop": {"page": article["source_url"]}}}
+        with patch("tools.wikipedia._api_summary", return_value=summary), \
+             patch("tools.wikipedia._api_full_text", return_value="Aktualisierter Tee-Artikel"), \
+             patch("db.wiki.refresh_article_chunks"):
+            wiki_live_lookup_by_title("Tee")
+        self.assertIn("Aktualisierter Tee-Artikel", context_for_message("alice", "Tee"))
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("UPDATE user_memory SET enriched = TRUE WHERE id = %s", (memory_id,))
+            _upsert_fact(cursor, "alice", {"content": "Mag grünen Tee ohne Zucker", "category": "preference", "importance": 0.6, "ttl": None})
+            cursor.execute("SELECT enriched FROM user_memory WHERE id = %s", (memory_id,))
+            self.assertFalse(cursor.fetchone()[0])
+            cursor.execute("SELECT COUNT(*) FROM memory_knowledge_link WHERE memory_id = %s", (memory_id,))
+            self.assertEqual(cursor.fetchone()[0], 0)
             conn.commit()
             cursor.close()
 

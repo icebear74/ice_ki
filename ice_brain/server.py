@@ -105,6 +105,7 @@ _sessions: dict[str, _Session] = {}
 
 # Globals – populated during startup
 llm_manager: LLMManager = LLMManager()
+background_llm_manager = llm_manager
 intent_router: IntentRouter | None = None
 
 
@@ -299,6 +300,7 @@ def _reset_wiki_cache_if_no_images() -> None:
 
 @app.on_event("startup")
 async def startup() -> None:
+    global background_llm_manager  # noqa: PLW0603
     # 1. Load config
     try:
         import config  # noqa: PLC0415
@@ -350,9 +352,25 @@ async def startup() -> None:
     else:
         logger.warning("No model config – server starts without LLMs.")
 
+    background_llm_manager = llm_manager
+    cpu_model = os.environ.get("ICE_CPU_MODEL", "").strip()
+    if cpu_model:
+        from cpu_llm import CpuLLMManager  # noqa: PLC0415
+        background_llm_manager = CpuLLMManager(cpu_model)
+
+        async def load_cpu_model() -> None:
+            while not background_llm_manager.is_ready("main"):
+                try:
+                    await asyncio.to_thread(background_llm_manager.load)
+                except Exception:
+                    logger.exception("CPU model load failed; retrying in five minutes.")
+                    await asyncio.sleep(300)
+
+        asyncio.create_task(load_cpu_model())
+
     # 3. Set up router
     global intent_router  # noqa: PLW0603
-    intent_router = IntentRouter(llm_manager, model_name="router")
+    intent_router = IntentRouter(background_llm_manager, model_name="router")
 
     # 4. Init DB (failures are also logged, not fatal for startup)
     try:
@@ -401,9 +419,11 @@ async def startup() -> None:
 
     # 6. Start background enrichment loop
     try:
-        import asyncio  # noqa: PLC0415
         from workers.enrichment import enrichment_loop  # noqa: PLC0415
-        asyncio.ensure_future(enrichment_loop(llm_manager))
+        from workers.research import research_loop, requeue_interrupted_jobs  # noqa: PLC0415
+        await asyncio.to_thread(requeue_interrupted_jobs)
+        asyncio.ensure_future(enrichment_loop(background_llm_manager))
+        asyncio.ensure_future(research_loop(background_llm_manager))
         logger.info("Enrichment background loop registered.")
     except Exception as exc:  # noqa: BLE001
         logger.warning("Could not start enrichment loop: %s", exc)
@@ -411,7 +431,7 @@ async def startup() -> None:
     # 7. Start background cleanup loop
     try:
         from workers.cleanup import cleanup_loop  # noqa: PLC0415
-        asyncio.ensure_future(cleanup_loop(llm_manager))
+        asyncio.ensure_future(cleanup_loop(background_llm_manager))
         logger.info("Cleanup background loop registered.")
     except Exception as exc:  # noqa: BLE001
         logger.warning("Could not start cleanup loop: %s", exc)
@@ -1572,6 +1592,50 @@ async def chat_completion(
     user_id = authed_user_id or request.user or "default"
     last_message = request.messages[-1].content if request.messages else ""
 
+    research_request = re.match(
+        r"^\s*informier(?:e)?\s+dich\s+(?:(umfassend)\s+)?(?:über|ueber)\s+(.+?)\s*[.!]?\s*$",
+        last_message, re.IGNORECASE | re.DOTALL,
+    )
+    statistics_request = re.match(
+        r"^\s*(?:(?:zeige?|gib)\s+(?:mir\s+)?(?:meine?\s+|die\s+)?)?"
+        r"(?:wissensstatistik|statistik|recherchestatus)\s*[?.!]?\s*$",
+        last_message, re.IGNORECASE,
+    )
+    if user_id != "default" and (research_request or statistics_request):
+        from db.research import create_job, statistics  # noqa: PLC0415
+        try:
+            if research_request:
+                comprehensive, topic = bool(research_request.group(1)), research_request.group(2).strip()
+                job_id = await asyncio.to_thread(create_job, user_id, topic, comprehensive)
+                label = "Größere" if comprehensive else "Kleine"
+                reply = (
+                    f"{label} Recherche #{job_id} zu „{topic}“ ist vorgemerkt. "
+                    "Sie läuft im Hintergrund auf der CPU. Mit „Statistik“ siehst du den Status."
+                )
+            else:
+                stats = await asyncio.to_thread(statistics, user_id)
+                reply = f"**Dein Wissen:** {stats['memories']} Erinnerungen, {stats['sources']} verknüpfte Wikipedia-Quellen."
+                if os.environ.get("ICE_CPU_MODEL"):
+                    state = "bereit" if background_llm_manager.is_ready("main") else "lädt oder nicht verfügbar"
+                    reply += f"\n**CPU-Modell:** {state}."
+                if stats["jobs"]:
+                    labels = {"queued": "wartet", "running": "läuft", "completed": "fertig", "failed": "fehlgeschlagen"}
+                    reply += "\n\n**Letzte Recherchen:**"
+                    for job_id, topic, status, count, error in stats["jobs"]:
+                        reply += f"\n- #{job_id} {topic}: {labels.get(status, status)}, {count} Quellen"
+                        if error:
+                            reply += f" – {error}"
+            return ChatCompletionResponse(
+                model=request.model,
+                choices=[ChatCompletionChoice(message=ChatMessage(role="assistant", content=reply))],
+                router_intent="research",
+            )
+        except ValueError as exc:
+            return JSONResponse(status_code=400, content={"error": str(exc)})
+        except Exception:
+            logger.exception("Research command failed for user %r", user_id)
+            return JSONResponse(status_code=500, content={"error": "Die Rechercheverwaltung ist momentan nicht verfügbar."})
+
     # ── Help command: "help" / "hilfe" ────────────────────────────────────
     if re.match(r"^\s*(help|hilfe)\s*$", last_message, re.IGNORECASE):
         is_admin = bool(authed_user_id and _get_user_role(authed_user_id) == "admin")
@@ -1584,6 +1648,11 @@ async def chat_completion(
             "**Konversation:**",
             "  Schreibe einfach deine Frage oder Nachricht – ice_brain antwortet.",
             "  Persönliche Informationen werden automatisch gespeichert und später abgerufen.",
+            "",
+            "**Hintergrundrecherche:**",
+            "  `informiere dich über <Thema>` – kleine Wikipedia-Recherche starten",
+            "  `informiere dich umfassend über <Thema>` – größere Recherche starten",
+            "  `Statistik` – eigene Erinnerungen und Rechercheaufträge anzeigen",
         ]
         if is_admin:
             help_lines += ["", "**Administrator-Befehle:**"]
@@ -1643,7 +1712,7 @@ async def chat_completion(
             reply = "⛔ Nur Administratoren können die Anreicherung manuell starten."
         else:
             from workers.enrichment import enrich_pending_memories  # noqa: PLC0415
-            background_tasks.add_task(enrich_pending_memories, llm_manager)
+            background_tasks.add_task(enrich_pending_memories, background_llm_manager)
             reply = "🔍 Anreicherung wird im Hintergrund gestartet – gespeicherte Erinnerungen werden mit Wikipedia-Wissen verknüpft."
         return ChatCompletionResponse(
             model=request.model,
@@ -1674,6 +1743,14 @@ async def chat_completion(
         logger.debug("Memory section: %d line(s) injected for user %r.", mem_lines, user_id)
     else:
         logger.debug("Memory section: empty for user %r.", user_id)
+    if user_id != "default":
+        from db.research import context_for_message  # noqa: PLC0415
+        try:
+            research_context = await asyncio.to_thread(context_for_message, user_id, last_message)
+            if research_context:
+                memory_section = f"{memory_section}\n\n{research_context}".strip()
+        except Exception:
+            logger.exception("Could not load background research for user %r", user_id)
 
     # 2b. Wiki knowledge – vector-search cached Wikipedia chunks for relevant context
     wiki_section = (
@@ -2236,7 +2313,7 @@ async def chat_completion(
                 from db.memory import extract_memories_sync  # noqa: PLC0415
                 _recent_msgs = [m.content for m in request.messages if m.role == "user"][-4:]
                 asyncio.ensure_future(
-                    asyncio.to_thread(extract_memories_sync, user_id, last_message, llm_manager, _recent_msgs)
+                    asyncio.to_thread(extract_memories_sync, user_id, last_message, background_llm_manager, _recent_msgs)
                 )
             asyncio.ensure_future(
                 asyncio.to_thread(_log_conversation_sync, user_id, last_message, full_text, intent_str)
@@ -2327,7 +2404,7 @@ async def chat_completion(
         from db.memory import extract_memories_sync  # noqa: PLC0415
         _recent_user_msgs = [m.content for m in request.messages if m.role == "user"][-4:]
         background_tasks.add_task(
-            extract_memories_sync, user_id, last_message, llm_manager, _recent_user_msgs
+            extract_memories_sync, user_id, last_message, background_llm_manager, _recent_user_msgs
         )
 
     # 5. Log conversation to DB (fire-and-forget)
@@ -2454,7 +2531,7 @@ async def trigger_cleanup(session_token: str | None = None) -> dict:
         return JSONResponse(status_code=403, content={"error": "Nur Administratoren können den Cleanup starten."})
     from workers.cleanup import run_cleanup_now  # noqa: PLC0415
     loop = asyncio.get_running_loop()
-    summary = await loop.run_in_executor(None, run_cleanup_now, llm_manager)
+    summary = await loop.run_in_executor(None, run_cleanup_now, background_llm_manager)
     return {"ok": True, "summary": summary}
 
 
@@ -2468,7 +2545,7 @@ async def trigger_enrichment(session_token: str | None = None) -> dict:
         return JSONResponse(status_code=403, content={"error": "Nur Administratoren können die Anreicherung starten."})
     from workers.enrichment import enrich_pending_memories  # noqa: PLC0415
     loop = asyncio.get_running_loop()
-    await loop.run_in_executor(None, enrich_pending_memories, llm_manager)
+    await loop.run_in_executor(None, enrich_pending_memories, background_llm_manager)
     return {"ok": True, "message": "Anreicherung abgeschlossen."}
 
 

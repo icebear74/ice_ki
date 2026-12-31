@@ -101,6 +101,46 @@ def _get_client():
         raise RuntimeError("httpx is not installed. Run: pip install httpx")
 
 
+def research_article(title: str) -> dict | None:
+    """Fetch one exact title or redirect and its linked article titles.
+
+    Unlike the interactive search, transport and API failures are raised so
+    the background worker can retry them.
+    """
+    with _get_client() as client:
+        response = client.get(
+            "/w/api.php",
+            params={
+                "action": "query", "titles": title, "redirects": 1,
+                "prop": "extracts|info|links", "explaintext": 1,
+                "inprop": "url", "plnamespace": 0, "pllimit": 200,
+                "format": "json", "formatversion": 2,
+            },
+        )
+        response.raise_for_status()
+        data = response.json()
+    if "error" in data:
+        raise RuntimeError(f"Wikipedia API error: {data['error']}")
+    pages = data.get("query", {}).get("pages", [])
+    if not pages:
+        raise RuntimeError("Wikipedia API returned no pages")
+    page = pages[0]
+    if page.get("missing"):
+        return None
+    text = page.get("extract", "").strip()
+    if not text:
+        raise RuntimeError(f"Wikipedia article {title!r} has no text")
+    return {
+        "title": page["title"],
+        "query": title,
+        "summary": text[:1000],
+        "full_text": text,
+        "source_url": page.get("fullurl", ""),
+        "lang": "de",
+        "links": [item["title"] for item in page.get("links", []) if item.get("title")],
+    }
+
+
 # ---------------------------------------------------------------------------
 # Wikipedia API calls (no cache)
 # ---------------------------------------------------------------------------
@@ -469,8 +509,7 @@ def wiki_live_lookup(query: str, limit: int = 2) -> list[dict]:
         title = entry.get("title", "")
         lang = entry.get("lang", "de")
 
-        # Force-refresh the cache row
-        _cache_delete(title, lang)
+        # Preserve the cache ID and its memory/research links.
         _cache_set(entry)
 
         # Get the id of the just-written cache row
@@ -509,12 +548,12 @@ def wiki_live_lookup(query: str, limit: int = 2) -> list[dict]:
 
 
 def wiki_refresh(title: str) -> dict | None:
-    """Invalidate the cache entry for *title* and re-fetch from Wikipedia.
+    """Re-fetch an article without deleting its research links.
 
     Returns the fresh entry, or None if the article does not exist.
     """
-    _cache_delete(title)
-    return wiki_summary(title)
+    entries = wiki_live_lookup_by_title(title)
+    return entries[0] if entries else None
 
 
 def wiki_live_lookup_by_title(title: str) -> list[dict]:
@@ -537,8 +576,7 @@ def wiki_live_lookup_by_title(title: str) -> list[dict]:
     entry = _normalise_summary(data, query=title, full_text=full_text)
     entry["lang"] = lang
 
-    # Force-refresh the cache row
-    _cache_delete(title, lang)
+    # Preserve the cache ID and its memory/research links.
     _cache_set(entry)
 
     # Rebuild the vector-search chunks

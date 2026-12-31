@@ -6,6 +6,7 @@
 !models.py
 !llm_manager.py
 !remote_llm.py
+!cpu_llm.py
 !router.py
 !db/
 !db/**

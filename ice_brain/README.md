@@ -167,14 +167,13 @@ Die `keywords`-Spalte in `wiki_cache` enthält lesbare Stichpunkte (z. B. "Espre
 
 ### Enrichment-Loop (Background)
 
-Der Worker `workers/enrichment.py` läuft alle 30 Minuten als asyncio-Background-Task und reichert unveranreicherte User-Memory-Einträge (Kategorien: preference, hobby, personal, experience) mit Wikipedia-Wissen an:
-
-1. Main-LLM generiert passende Suchbegriffe
-2. `wiki_search()` wird pro Begriff aufgerufen (nutzt den Cache)
-3. Treffer werden in `memory_knowledge_link` verknüpft
-4. Keywords werden vom Main-LLM extrahiert und in `wiki_cache.keywords` gespeichert
-
-Der Loop überspringt den Lauf wenn das Main-LLM gerade für Nutzergespräche belegt ist.
+Der Worker `workers/enrichment.py` prüft alle fünf Minuten persönliche
+Erinnerungen der Kategorien preference, hobby, personal und experience. Er
+ermittelt kurze Suchbegriffe, ruft Wikipedia-Artikel und ausgewählte tatsächlich
+verlinkte Artikel ab und verknüpft diese mit der jeweiligen Erinnerung.
+Im integrierten Deployment übernimmt ein separates CPU-Modell die Extraktion
+und Recherche. Weitere Details und Datenschutzhinweise stehen in
+`moe_chat/README.md`.
 
 ### Fuzzy-Deduplizierung
 

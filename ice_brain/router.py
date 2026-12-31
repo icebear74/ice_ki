@@ -134,6 +134,9 @@ class IntentRouter:
         if not self._llm.is_ready(self._model_name):
             logger.debug("Router model not loaded – defaulting to 'general'.")
             return RouterResult(intent="general", confidence=0.0)
+        if getattr(self._llm, "wait_until_ready", None) and self._llm.lock.locked():
+            logger.debug("CPU router busy – defaulting to 'general'.")
+            return RouterResult(intent="general", confidence=0.0)
 
         from models import ChatMessage  # noqa: PLC0415
 

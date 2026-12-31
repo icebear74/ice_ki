@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS user_memory (
     expires_at  TIMESTAMP NULL,
     enriched    BOOLEAN NOT NULL DEFAULT FALSE,
     enriched_at TIMESTAMP NULL,
+    research_version SMALLINT NOT NULL DEFAULT 0,
+    research_attempted_at TIMESTAMP NULL,
     embedding   VECTOR(768) NULL,
     INDEX idx_user (user_id),
     INDEX idx_category (category),
@@ -183,4 +185,25 @@ CREATE TABLE IF NOT EXISTS image_reference (
     FOREIGN KEY (image_id) REFERENCES image_cache(id) ON DELETE CASCADE,
     INDEX idx_ref (ref_table, ref_id),
     INDEX idx_image (image_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS research_jobs (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    user_id VARCHAR(64) NOT NULL,
+    topic VARCHAR(200) NOT NULL,
+    comprehensive BOOLEAN NOT NULL DEFAULT FALSE,
+    status ENUM('queued', 'running', 'completed', 'failed') NOT NULL DEFAULT 'queued',
+    error TEXT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_research_queue (status, id),
+    INDEX idx_research_user (user_id, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS research_job_articles (
+    job_id BIGINT NOT NULL,
+    cache_id BIGINT NOT NULL,
+    PRIMARY KEY (job_id, cache_id),
+    FOREIGN KEY (job_id) REFERENCES research_jobs(id) ON DELETE CASCADE,
+    FOREIGN KEY (cache_id) REFERENCES wiki_cache(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
