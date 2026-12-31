@@ -638,7 +638,7 @@ class DatabaseIntegrationTests(unittest.TestCase):
             apply_review(user_id, job_id, candidate_id)
         with get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("UPDATE review_jobs SET review_version = 1 WHERE id = %s", (job_id,))
+            cursor.execute("UPDATE review_jobs SET review_version = 2 WHERE id = %s", (job_id,))
             conn.commit()
             cursor.close()
         with patch(

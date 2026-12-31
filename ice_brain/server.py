@@ -1696,7 +1696,7 @@ async def chat_completion(
                     if error:
                         reply += f"\n{'Hinweis' if status == 'completed' else 'Fehler'}: {error}"
                     if status == "completed":
-                        if version != 1:
+                        if version != 2:
                             reply += "\nDiese alte Vorschau ist nicht mehr anwendbar. Bitte erneut analysieren."
                         if not proposals:
                             reply += (
@@ -1724,7 +1724,7 @@ async def chat_completion(
                                     reply += f"\nKategorie: {category}; {temporal}{duration}"
                                 label = "Artikel" if action == "unlink" else "Beleg"
                                 reply += f"\nGrund: {reason}\n{label}: „{evidence}“"
-                            if version == 1:
+                            if version == 2:
                                 reply += (
                                     f"\n\nPrüfe jeden Vorschlag und Beleg einzeln. Mit `Analyse anwenden {review_id} <Vorschlag-ID>` "
                                     "bestätigst du nur diesen Vorschlag. Löschhinweise können nur unter „Erinnerungen / Wiki“ manuell umgesetzt werden. "

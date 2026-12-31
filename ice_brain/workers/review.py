@@ -496,7 +496,7 @@ def run_next_review(manager, main_manager=None) -> bool:
                     (job_id, *candidate),
                 )
             cursor.execute(
-                "UPDATE review_jobs SET status = 'completed', review_version = 1, checked_count = %s, error = %s WHERE id = %s",
+                "UPDATE review_jobs SET status = 'completed', review_version = 2, checked_count = %s, error = %s WHERE id = %s",
                 (len(memories), "\n".join(warnings)[:500] if warnings else None, job_id),
             )
             conn.commit()

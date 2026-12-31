@@ -70,7 +70,7 @@ def apply_review(user_id: str, job_id: int, candidate_id: int | None = None) -> 
             row = cursor.fetchone()
             if not row or row[0] != "completed":
                 raise ValueError("Die abgeschlossene Vorschau wurde nicht gefunden oder bereits angewendet.")
-            if row[1] != 1:
+            if row[1] != 2:
                 raise ValueError("Diese alte Vorschau ist nicht mehr anwendbar. Bitte erneut analysieren.")
             cursor.execute(
                 "SELECT action, source, memory_id, cache_id, content, memory_updated_at, proposed_content, "
