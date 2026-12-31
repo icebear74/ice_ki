@@ -100,7 +100,7 @@ def apply_review(user_id: str, job_id: int) -> int:
                     continue
                 if action == "replace" and not proposed:
                     raise ValueError("Die Vorschau enthält eine ungültige Änderung.")
-                if action == "replace" and category is not None and (source != "user_memory" or category not in {"hobby", "preference"}):
+                if action == "replace" and category is not None and (source != "user_memory" or category not in {"hobby", "preference", "experience"}):
                     raise ValueError("Die Vorschau enthält eine ungültige Kategorie.")
                 if source == "user_memory":
                     cursor.execute(

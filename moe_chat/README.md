@@ -126,6 +126,9 @@ Quellenauszug. Das CPU-Modell schlägt gegebenenfalls das Entfernen oder Verfein
 von Erinnerungen, neue persönliche Fakten und das Entfernen unpassender
 Recherche-Verknüpfungen vor. Prüfe die Vorschläge:
 Das kleine Modell kann etwas übersehen oder falsch interpretieren.
+Ausdrückliche Hobbys können als dauerhaft korrigiert werden. Ein einmaliges
+Erlebnis kann als vergangene Tatsache gespeichert werden, ohne daraus eine
+Vorliebe oder Gewohnheit abzuleiten.
 Ist eine Recherche-Verknüpfung nach zwei Versuchen nicht prüfbar, bleibt sie
 unverändert und wird im Status als Hinweis ausgewiesen.
 
@@ -141,7 +144,8 @@ Geprüft werden eigene Nachrichten und neu angelegte oder geänderte Erinnerunge
 aus dem Zeitraum. Ohne gespeicherte Nachrichten schlägt der Auftrag fehl. Ein
 Durchlauf ist auf 100 Nachrichten, 80 Erinnerungen, 100 Recherche-Verknüpfungen und 12.000 Zeichen
 Nachrichtentext begrenzt; bei Überschreitung einen kürzeren Zeitraum wählen.
-Viele Erinnerungen erfordern viele Modellaufrufe und können auf der CPU lange
+Jede Nachricht wird einzeln ausgewertet; viele Nachrichten oder Erinnerungen
+erfordern viele Modellaufrufe und können auf der CPU lange
 dauern. Ohne konfiguriertes bzw. verfügbares CPU-Modell startet der Auftrag
 nicht bzw. wartet; das Hauptmodell wird dafür nicht verwendet.
 

@@ -253,13 +253,18 @@ class DatabaseIntegrationTests(unittest.TestCase):
             cursor = conn.cursor()
             cursor.execute(
                 "INSERT INTO conversation_log (user_id, role, content) VALUES "
-                "('reviewer', 'user', 'Ich mag Kräutertee und ich mag Achterbahnen, aber ich mag keinen Kaffee')"
+                "('reviewer', 'user', 'Ich mag Kräutertee und ich mag Achterbahnen, aber ich mag keinen Kaffee. Ich trinke gerade einen Espresso')"
             )
             cursor.execute(
                 "INSERT INTO user_memory (user_id, category, content, temporal, expires_at) VALUES "
                 "('reviewer', 'mood', 'Mag Tee', 'current', DATE_ADD(NOW(), INTERVAL 1 DAY))"
             )
             memory_id = cursor.lastrowid
+            cursor.execute(
+                "INSERT INTO user_memory (user_id, category, content, temporal, expires_at) VALUES "
+                "('reviewer', 'activity', 'Trinkt gerade Espresso', 'current', DATE_ADD(NOW(), INTERVAL 1 DAY))"
+            )
+            espresso_id = cursor.lastrowid
             cursor.execute(
                 "INSERT INTO user_memory (user_id, category, content, is_core) "
                 "VALUES ('reviewer', 'personal', 'Geschützte Erinnerung', TRUE)"
@@ -290,6 +295,7 @@ class DatabaseIntegrationTests(unittest.TestCase):
         manager = types.SimpleNamespace(is_ready=lambda role: True)
         outputs = [
             {"action": "replace", "proposed": "Mag Kräutertee", "category": "preference", "reason": "Präzisierung", "evidence": "Ich mag Kräutertee"},
+            {"action": "replace", "proposed": "Hat Espresso getrunken", "category": "experience", "reason": "Erlebnis", "evidence": "Ich trinke gerade einen Espresso"},
             {"action": "keep"},
             {"action": "delete", "reason": "Widersprochen", "evidence": "ich mag keinen Kaffee"},
             {"action": "unlink", "reason": "Nicht zum Hobby passend"},
@@ -339,11 +345,11 @@ class DatabaseIntegrationTests(unittest.TestCase):
             conn.commit()
             cursor.close()
         payload["messages"] = [{"role": "user", "content": f"Analyse anwenden {job[0]}"}]
-        self.assertIn("4 Vorschläge übernommen", self.client.post("/v1/chat/completions", json=payload).json()["choices"][0]["message"]["content"])
+        self.assertIn("5 Vorschläge übernommen", self.client.post("/v1/chat/completions", json=payload).json()["choices"][0]["message"]["content"])
         with get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT content FROM user_memory WHERE user_id = 'reviewer' ORDER BY content")
-            self.assertEqual([row[0] for row in cursor.fetchall()], ["Europe/Berlin", "Geschützte Erinnerung", "Mag Achterbahnen", "Mag Kräutertee", "Mag Züge"])
+            self.assertEqual([row[0] for row in cursor.fetchall()], ["Europe/Berlin", "Geschützte Erinnerung", "Hat Espresso getrunken", "Mag Achterbahnen", "Mag Kräutertee", "Mag Züge"])
             cursor.execute("SELECT COUNT(*) FROM conversation_log WHERE user_id = 'reviewer'")
             self.assertEqual(cursor.fetchone()[0], 1)
             cursor.execute("SELECT COUNT(*) FROM memory_knowledge_link WHERE memory_id = %s", (memory_id,))
@@ -356,6 +362,8 @@ class DatabaseIntegrationTests(unittest.TestCase):
             self.assertEqual(cursor.fetchone()[0], 1)
             cursor.execute("SELECT category, temporal, expires_at FROM user_memory WHERE id = %s", (memory_id,))
             self.assertEqual(cursor.fetchone(), ("preference", "permanent", None))
+            cursor.execute("SELECT category, temporal, expires_at FROM user_memory WHERE id = %s", (espresso_id,))
+            self.assertEqual(cursor.fetchone(), ("experience", "permanent", None))
             cursor.close()
 
     def test_time_and_permanent_locations_in_unrelated_chat(self):

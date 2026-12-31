@@ -103,7 +103,10 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
     context = json.dumps(messages, ensure_ascii=False)
     if len(context) > MAX_TEXT * 2:
         raise ValueError("Die Gesprächsdaten sind für einen Durchlauf zu lang.")
-    existing = json.dumps([row[2] for row in memories], ensure_ascii=False)
+    existing = json.dumps([
+        {"content": row[2], "category": row[4], "temporal": row[5]}
+        for row in memories
+    ], ensure_ascii=False)
     if len(existing) > MAX_TEXT:
         raise ValueError("Die Erinnerungen sind für einen Durchlauf zu lang.")
     output = []
@@ -115,10 +118,16 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
             "Niemals aus dem Kontext Tatsachen erfinden. "
             "Gib nur JSON zurück: {\"action\":\"keep|delete|replace\","
             "\"proposed\":\"neuer vollständiger Fakt oder leer\","
-            "\"category\":\"hobby|preference oder leer\","
+            "\"category\":\"hobby|preference|experience oder leer\","
             "\"reason\":\"kurze Begründung\",\"evidence\":\"exaktes Zitat aus einer Nutzernachricht\"}. "
-            "Kategorie hobby oder preference nur angeben, wenn es ausdrücklich eine dauerhafte Vorliebe ist; "
-            "sonst leer lassen. Damit wird diese Erinnerung nach Bestätigung dauerhaft gespeichert. "
+            "Prüfe auch Kategorie und zeitliche Einordnung: eine ausdrücklich gern ausgeübte Aktivität "
+            "ist eine dauerhafte Vorliebe, selbst wenn die alte Erinnerung nur eine Frage oder current ist. "
+            "Beispiel: 'ich fahre gerne Achterbahn' -> replace, 'Fährt gerne Achterbahn', hobby. "
+            "Ein einmaliges Erlebnis kann als vergangene Tatsache dauerhaft aufgehoben werden: "
+            "'Ich trinke gerade einen Espresso' -> replace, 'Hat Espresso getrunken', experience. "
+            "Daraus darfst du weder eine Vorliebe noch eine Gewohnheit ableiten. "
+            "Kategorie nur bei einem eindeutig belegten dauerhaften Fakt angeben; sonst leer lassen. "
+            "Damit wird diese Erinnerung nach Bestätigung dauerhaft gespeichert. "
             f"\nErinnerung: {json.dumps(content, ensure_ascii=False)}"
             f"\nBisherige Kategorie: {category}; zeitlich: {temporal}."
             f"\nWeitere Erinnerungen: {existing}\nNutzernachrichten: {context}",
@@ -133,7 +142,7 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
         reason = result.get("reason", "")
         proposed = result.get("proposed", "")
         new_category = result.get("category")
-        if new_category not in ("hobby", "preference") or source != "user_memory":
+        if new_category not in ("hobby", "preference", "experience") or source != "user_memory":
             new_category = None
         if not isinstance(evidence, str) or not evidence.strip() or len(evidence) > 1000 or not any(evidence in m for m in messages):
             continue
@@ -184,17 +193,24 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
             output.append((source, "unlink", memory_id, cache_id, content, article,
                            None, article, updated_at, reason.strip()))
 
-    for start in range(0, len(messages), 8):
-        batch = messages[start:start + 8]
+    for message in messages:
         result = _validated_response(
             manager,
-            "Extrahiere höchstens drei ausdrücklich vom Benutzer über sich selbst genannte, "
-            "dauerhaft nützliche neue Fakten. Keine Fakten über andere Personen, keine Vermutungen. "
+            "Extrahiere höchstens drei ausdrücklich vom Benutzer über sich selbst genannte neue Fakten. "
+            "Beachte jeden Satz, auch Aussagen innerhalb einer Frage. "
+            "Dauerhafte Vorlieben und Hobbys als hobby oder preference speichern. "
+            "Eine einmalige Handlung darf als vergangenes Erlebnis in experience gespeichert werden: "
+            "'Ich trinke gerade einen Espresso' ergibt 'Hat Espresso getrunken', nicht 'Trinkt gerne Espresso' "
+            "und keine Behauptung über eine Gewohnheit oder die Gegenwart. "
+            "Keine Fakten über andere Personen, keine Vermutungen. "
+            "Eine nur aktuelle Erinnerung ersetzt kein dauerhaftes Erlebnis. "
+            "Nicht erneut vorschlagen, was bereits dauerhaft gespeichert ist oder als Änderung vorgeschlagen wurde. "
             "Gib nur ein JSON-Array zurück, z.B. [{\"content\":\"Mag Tee\","
             "\"category\":\"preference\",\"evidence\":\"Ich mag Tee\"}]; "
             "wenn keine neuen Fakten vorhanden sind, gib [] aus. "
-            f"\nBereits gespeicherte Fakten: {existing}\nNutzernachrichten: "
-            + json.dumps(batch, ensure_ascii=False),
+            f"\nBereits gespeicherte Fakten: {existing}"
+            f"\nVorgeschlagene Änderungen: {json.dumps([row[5] for row in output if row[1] in {'add', 'replace'}], ensure_ascii=False)}"
+            "\nNutzernachricht: " + json.dumps(message, ensure_ascii=False),
             lambda value: isinstance(value, list),
             "Das CPU-Modell hat eine ungültige Extraktion geliefert.",
         )
@@ -206,7 +222,7 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
                 continue
             if not isinstance(category, str) or category not in _CATEGORIES or not isinstance(evidence, str) or not evidence.strip() or len(evidence) > 1000:
                 continue
-            if not any(evidence in m for m in batch):
+            if evidence not in message:
                 continue
             fact = fact.strip()
             if fact.casefold() in {row[2].casefold() for row in memories}:

@@ -16,8 +16,10 @@ class ReviewTests(unittest.TestCase):
                         "reason": "Präzisierung", "evidence": "Ich mag Kräutertee"}),
             json.dumps([
                 {"content": "Mag Kräutertee", "category": "preference", "evidence": "Ich mag Kräutertee"},
-                {"content": "Mag Achterbahnen", "category": "hobby", "evidence": "Ich mag Achterbahnen"},
                 {"content": "Mag Kaffee", "category": "preference", "evidence": "Ich mag Kaffee"},
+            ]),
+            json.dumps([
+                {"content": "Mag Achterbahnen", "category": "hobby", "evidence": "Ich mag Achterbahnen"},
             ]),
         ]
         result = review._proposals(manager, ["Ich mag Kräutertee", "Ich mag Achterbahnen"], [
@@ -73,6 +75,32 @@ class ReviewTests(unittest.TestCase):
         ])
         self.assertEqual(len(result), 1)
         self.assertEqual((result[0][1], result[0][6]), ("replace", "hobby"))
+
+    def test_review_repairs_temporary_memories_and_preserves_one_time_experience(self):
+        manager = Mock()
+        manager.chat_completion.side_effect = [
+            json.dumps({"action": "replace", "proposed": "Hat Espresso getrunken",
+                        "category": "experience", "reason": "Vergangenes Erlebnis",
+                        "evidence": "Ich trinke grade einen espresso"}),
+            json.dumps({"action": "replace", "proposed": "Fährt gerne Achterbahn",
+                        "category": "hobby", "reason": "Dauerhafte Vorliebe",
+                        "evidence": "ich gerne Achterbahn fahre"}),
+            '{"action":"keep"}',
+            "[]", "[]",
+        ]
+        result = review._proposals(manager, [
+            "Ich trinke grade einen espresso .. magst du das auch ?",
+            "wusstest du das ich gerne Achterbahn fahre ? Meine Lieblingsachterbahnen sind Taron und Voltron",
+        ], [
+            ("user_memory", 2, "Trinkt gerade einen Espresso", "2026-01-01", "preference", "current"),
+            ("user_memory", 4, "Wusste du das ich gerne Achterbahn fahre?", "2026-01-01", "mood", "current"),
+            ("user_memory", 5, "Lieblingsachterbahnen sind Taron und Voltron", "2026-01-01", "preference", "permanent"),
+        ])
+        self.assertEqual([(r[1], r[5], r[6]) for r in result], [
+            ("replace", "Hat Espresso getrunken", "experience"),
+            ("replace", "Fährt gerne Achterbahn", "hobby"),
+        ])
+        self.assertEqual(manager.chat_completion.call_count, 5)
 
 
 if __name__ == "__main__":
