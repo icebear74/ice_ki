@@ -1,6 +1,7 @@
 """Reanalyse recent user messages into reviewable memory proposals."""
 
 import asyncio
+import difflib
 import json
 import logging
 import re
@@ -88,6 +89,48 @@ def _directly_supported_memory(source: str, content: str, category: str, message
                 for message in messages
             )
     return False
+
+
+def _is_third_party_evidence(evidence: str) -> bool:
+    return bool(re.search(
+        r"\b(?:meine?\s+(?:bekannte|freundin|freund|frau|mann|mutter|vater|"
+        r"schwester|bruder|kollegin|kollege)|sie|er)\s+"
+        r"(?:hat|ist|war|mag|liebt|wohnt|lebt)\b",
+        evidence,
+        re.IGNORECASE,
+    ))
+
+
+def _matches_existing_fact(fact: str, category: str, memories: list[tuple], output: list[tuple]) -> bool:
+    if category == "location":
+        from tools.geocoding import location_place_name
+        place = location_place_name(fact)
+        if place:
+            for row in memories:
+                if row[0] == "user_memory" and row[4] in {"location", "preference"}:
+                    old_place = location_place_name(row[2])
+                    if old_place and old_place.casefold() == place.casefold():
+                        return True
+
+    def normalized(value: str) -> str:
+        return " ".join(re.findall(r"[^\W_]+", value.casefold(), re.UNICODE))
+
+    current = normalized(fact)
+    if not current:
+        return False
+    for row in memories:
+        if row[0] == "user_memory" and row[4] == category:
+            previous = normalized(row[2])
+            if previous and (current in previous or previous in current):
+                return True
+            if category != "location" and difflib.SequenceMatcher(None, current, previous).ratio() >= 0.9:
+                return True
+    return any(
+        row[1] in {"add", "replace"}
+        and row[6] == category
+        and normalized(row[5] or "") == current
+        for row in output
+    )
 
 
 def requeue_interrupted_reviews() -> None:
@@ -406,9 +449,11 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
                     warnings.append("Ein vorgeschlagener neuer Fakt ist nicht durch ein Gesprächszitat belegt.")
                 continue
             fact = fact.strip()
-            if fact.casefold() in {row[2].casefold() for row in memories}:
+            if _is_third_party_evidence(evidence):
+                if warnings is not None:
+                    warnings.append("Eine Drittpersonen-Aussage wurde nicht als persönliche Erinnerung übernommen.")
                 continue
-            if any(row[1] in {"add", "replace"} and row[5].casefold() == fact.casefold() for row in output):
+            if _matches_existing_fact(fact, category, memories, output):
                 continue
             output.append(("user_memory", "add", None, None, "", fact, category, evidence, None,
                            "Neu aus dem Gespräch extrahiert", temporal, ttl_hours, None, None))
@@ -417,9 +462,7 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
         for fact, evidence in _explicit_favorite_facts(message):
             if len(fact) > 500 or len(evidence) > 1000:
                 continue
-            if fact.casefold() in {row[2].casefold() for row in memories}:
-                continue
-            if any(row[1] in {"add", "replace"} and row[5].casefold() == fact.casefold() for row in output):
+            if _matches_existing_fact(fact, "preference", memories, output):
                 continue
             output.append(("user_memory", "add", None, None, "", fact, "preference", evidence, None,
                            "Ausdrücklich genannte Favoriten", "permanent", None, None, None))

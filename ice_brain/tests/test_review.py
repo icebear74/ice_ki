@@ -48,6 +48,27 @@ class ReviewTests(unittest.TestCase):
         self.assertTrue(all("Kein passendes Gesprächszitat" in row[7] for row in result))
         self.assertEqual(len(warnings), 2)
 
+    def test_extraction_does_not_duplicate_residence_or_store_acquaintance_as_user(self):
+        message = "Ich wohne in Dinslaken. Ich habe mich vertan, meine Bekannte hat 4 Brüder."
+        memories = [
+            ("user_memory", 6, "Wohnt in Dinslaken, Dinslaken, Kreis Wesel (📍 51.5624, 6.7345)",
+             "date", "location", "permanent"),
+        ]
+        manager = Mock()
+        manager.chat_completion.side_effect = [
+            json.dumps({"action": "keep"}),
+            json.dumps([
+                {"content": "hat 4 Brüder", "category": "personal", "temporal": "permanent",
+                 "ttl_hours": None, "evidence": "meine Bekannte hat 4 Brüder"},
+                {"content": "Wohnt in Dinslaken", "category": "location", "temporal": "permanent",
+                 "ttl_hours": None, "evidence": "Ich wohne in Dinslaken"},
+            ]),
+        ]
+        warnings = []
+        result = review._proposals(manager, [message], memories, warnings=warnings)
+        self.assertEqual(result, [])
+        self.assertIn("Drittpersonen-Aussage", "\n".join(warnings))
+
     def test_delete_does_not_require_temporal_metadata(self):
         manager = Mock()
         manager.chat_completion.side_effect = [
