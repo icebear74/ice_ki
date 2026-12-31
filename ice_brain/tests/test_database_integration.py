@@ -234,6 +234,153 @@ class DatabaseIntegrationTests(unittest.TestCase):
         self.client.cookies.clear()
         self.assertEqual(self.client.get("/api/image/1").status_code, 401)
 
+    def test_review_preview_confirmation_and_user_isolation(self):
+        from db.connection import get_connection
+        from workers.review import run_next_review
+
+        admin = self.client.post("/auth/login", json={"username": "admin", "password": "initial-test-password"}).json()["token"]
+        created = self.client.post("/auth/create-user", json={"username": "reviewer", "session_token": admin}).json()
+        token = self.client.post("/auth/login", json={"username": "reviewer", "password": created["password"]}).json()["token"]
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO conversation_log (user_id, role, content) VALUES "
+                "('reviewer', 'user', 'Ich mag Kräutertee und ich mag Achterbahnen, aber ich mag keinen Kaffee')"
+            )
+            cursor.execute(
+                "INSERT INTO user_memory (user_id, category, content) VALUES "
+                "('reviewer', 'preference', 'Mag Tee')"
+            )
+            memory_id = cursor.lastrowid
+            cursor.execute(
+                "INSERT INTO user_memory (user_id, category, content, is_core) "
+                "VALUES ('reviewer', 'personal', 'Geschützte Erinnerung', TRUE)"
+            )
+            cursor.execute(
+                "INSERT INTO user_memory (user_id, category, content) VALUES ('reviewer', 'timezone', 'Europe/Berlin')"
+            )
+            cursor.execute("INSERT INTO wiki_cache (title, query, summary) VALUES ('Reviewquelle', 'Reviewquelle', 'Quelle')")
+            cache_id = cursor.lastrowid
+            cursor.execute("INSERT INTO memory_knowledge_link (memory_id, cache_id) VALUES (%s, %s)", (memory_id, cache_id))
+            cursor.execute(
+                "INSERT INTO user_memory (user_id, category, content) VALUES ('reviewer', 'hobby', 'Mag Züge')"
+            )
+            train_id = cursor.lastrowid
+            cursor.execute("INSERT INTO wiki_cache (title, query, summary) VALUES ('Unpassend', 'Unpassend', 'Anderes Thema')")
+            unrelated_id = cursor.lastrowid
+            cursor.execute("INSERT INTO memory_knowledge_link (memory_id, cache_id) VALUES (%s, %s)", (train_id, unrelated_id))
+            cursor.execute(
+                "INSERT INTO user_memory (user_id, category, content) VALUES ('reviewer', 'preference', 'Mag Kaffee')"
+            )
+            conn.commit()
+            cursor.close()
+
+        payload = {"session_token": token, "messages": [{"role": "user", "content": "analysiere die letzten 2 tage neu"}]}
+        with patch.dict(os.environ, {"ICE_CPU_MODEL": "test-cpu-model"}):
+            result = self.client.post("/v1/chat/completions", json=payload)
+        self.assertIn("Neuanalyse #", result.json()["choices"][0]["message"]["content"])
+        manager = types.SimpleNamespace(is_ready=lambda role: True)
+        outputs = [
+            {"action": "replace", "proposed": "Mag Kräutertee", "reason": "Präzisierung", "evidence": "Ich mag Kräutertee"},
+            {"action": "keep"},
+            {"action": "delete", "reason": "Widersprochen", "evidence": "ich mag keinen Kaffee"},
+            {"action": "unlink", "reason": "Nicht zum Hobby passend"},
+            [{"content": "Mag Achterbahnen", "category": "hobby", "evidence": "ich mag Achterbahnen"}],
+        ]
+        with patch("workers.review._json_response", side_effect=outputs):
+            self.assertTrue(run_next_review(manager))
+        payload["messages"] = [{"role": "user", "content": "Analyse Status"}]
+        preview = self.client.post("/v1/chat/completions", json=payload).json()["choices"][0]["message"]["content"]
+        self.assertIn("Mag Kräutertee", preview)
+        self.assertIn("Mag Achterbahnen", preview)
+        self.assertIn("Verknüpfung entfernen", preview)
+        self.assertIn("Unpassend", preview)
+        self.assertIn("Analyse anwenden", preview)
+        from db.review import get_review, apply_review
+        job = get_review("reviewer")
+        self.assertIsNone(get_review("admin", job[0]))
+        with self.assertRaises(ValueError):
+            apply_review("admin", job[0])
+
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("UPDATE wiki_cache SET summary = 'Geändert' WHERE id = %s", (unrelated_id,))
+            conn.commit()
+            cursor.close()
+        with self.assertRaisesRegex(ValueError, "Recherche-Verknüpfung"):
+            apply_review("reviewer", job[0])
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("UPDATE wiki_cache SET summary = 'Anderes Thema' WHERE id = %s", (unrelated_id,))
+            conn.commit()
+            cursor.close()
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("UPDATE user_memory SET content = 'Geändert' WHERE id = %s", (memory_id,))
+            conn.commit()
+            cursor.close()
+        with self.assertRaisesRegex(ValueError, "inzwischen geändert"):
+            apply_review("reviewer", job[0])
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT COUNT(*) FROM user_memory WHERE user_id = 'reviewer' AND content = 'Mag Achterbahnen'")
+            self.assertEqual(cursor.fetchone()[0], 0)
+            cursor.execute("UPDATE user_memory SET content = 'Mag Tee' WHERE id = %s", (memory_id,))
+            cursor.execute("UPDATE review_candidates c JOIN user_memory m ON m.id = c.memory_id SET c.memory_updated_at = m.updated_at WHERE c.job_id = %s", (job[0],))
+            conn.commit()
+            cursor.close()
+        payload["messages"] = [{"role": "user", "content": f"Analyse anwenden {job[0]}"}]
+        self.assertIn("4 Vorschläge übernommen", self.client.post("/v1/chat/completions", json=payload).json()["choices"][0]["message"]["content"])
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT content FROM user_memory WHERE user_id = 'reviewer' ORDER BY content")
+            self.assertEqual([row[0] for row in cursor.fetchall()], ["Europe/Berlin", "Geschützte Erinnerung", "Mag Achterbahnen", "Mag Kräutertee", "Mag Züge"])
+            cursor.execute("SELECT COUNT(*) FROM conversation_log WHERE user_id = 'reviewer'")
+            self.assertEqual(cursor.fetchone()[0], 1)
+            cursor.execute("SELECT COUNT(*) FROM memory_knowledge_link WHERE memory_id = %s", (memory_id,))
+            self.assertEqual(cursor.fetchone()[0], 0)
+            cursor.execute("SELECT COUNT(*) FROM wiki_cache WHERE id = %s", (cache_id,))
+            self.assertEqual(cursor.fetchone()[0], 1)
+            cursor.execute("SELECT COUNT(*) FROM memory_knowledge_link WHERE memory_id = %s", (train_id,))
+            self.assertEqual(cursor.fetchone()[0], 0)
+            cursor.execute("SELECT COUNT(*) FROM wiki_cache WHERE id = %s", (unrelated_id,))
+            self.assertEqual(cursor.fetchone()[0], 1)
+            cursor.close()
+
+    def test_time_and_permanent_locations_in_unrelated_chat(self):
+        from db.connection import get_connection
+
+        admin = self.client.post("/auth/login", json={"username": "admin", "password": "initial-test-password"}).json()["token"]
+        created = self.client.post("/auth/create-user", json={"username": "loc-alice", "session_token": admin}).json()
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO user_memory (user_id, category, content, temporal) VALUES "
+                "('loc-alice', 'location', 'Wohnt in Musterstadt', 'permanent'), "
+                "('loc-alice', 'location', 'Arbeitet in Beispielstadt', 'permanent'), "
+                "('loc-bob', 'location', 'Wohnt in Geheimstadt', 'permanent')"
+            )
+            cursor.executemany(
+                "INSERT INTO user_memory (user_id, category, content, temporal) VALUES ('loc-alice', 'location', %s, 'permanent')",
+                [(f"Arbeitet an Ort {i}",) for i in range(21)],
+            )
+            conn.commit()
+            cursor.close()
+        login = self.client.post("/auth/login", json={"username": "loc-alice", "password": created["password"]})
+        self.assertEqual(login.status_code, 200, login.text)
+        payload = {
+            "session_token": login.json()["token"], "timezone": "America/New_York",
+            "messages": [{"role": "user", "content": "Erzähl mir einen Witz"}],
+        }
+        response = self.client.post("/v1/chat/completions", json=payload)
+        self.assertEqual(response.status_code, 200, response.text)
+        chat = next(r for r in reversed(FakeModel.requests) if r["messages"][-1]["content"] == "Erzähl mir einen Witz" and "Aktuelle Uhrzeit" in r["messages"][0]["content"])
+        system = chat["messages"][0]["content"]
+        self.assertIn("America/New_York", system)
+        self.assertIn("Wohnt in Musterstadt", system)
+        self.assertIn("Wohnort nicht mit Arbeitsort verwechseln", system)
+        self.assertNotIn("Geheimstadt", system)
+
 
 if __name__ == "__main__":
     unittest.main()

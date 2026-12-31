@@ -1018,6 +1018,20 @@ def load_memories_for_prompt(user_id: str, user_message: str = "") -> str:
         for category, content in rows:
             core_entries.append(f"- {content} [{category}]")
 
+        # Permanent locations are relevant independently of the current topic.
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT content FROM user_memory WHERE user_id = %s "
+                "AND category = 'location' AND temporal = 'permanent' AND is_core = FALSE "
+                "AND (expires_at IS NULL OR expires_at > NOW()) "
+                "ORDER BY (LOWER(content) REGEXP '(^|[[:space:]])(wohnt|wohnort|wohnhaft|lebt|gezogen|lives|resides|residence)([[:space:]]|$)') DESC, "
+                "updated_at DESC, id DESC LIMIT 20",
+                (user_id,),
+            )
+            location_entries = [f"- {row[0]}" for row in cursor.fetchall()]
+            cursor.close()
+
         # ── 2. Semantic recall for contextual memories ─────────────────────
         semantic_entries: list[str] = []
         research_entries: list[str] = []
@@ -1074,13 +1088,16 @@ def load_memories_for_prompt(user_id: str, user_message: str = "") -> str:
                 entry = f"- {content} [{category}]"
                 semantic_entries.append(entry)
 
-        if not core_entries and not semantic_entries:
+        if not core_entries and not location_entries and not semantic_entries:
             return ""
 
         parts: list[str] = ["Bekannte Informationen über den Benutzer:"]
         if core_entries:
             parts.append("\n📌 Grundregeln (immer beachten):")
             parts.extend(core_entries)
+        if location_entries:
+            parts.append("\n📍 Gespeicherte dauerhafte Ortsangaben (Wohnort nicht mit Arbeitsort verwechseln):")
+            parts.extend(location_entries)
         if semantic_entries:
             parts.append("\n🧠 Relevante Erinnerungen:")
             parts.extend(semantic_entries)

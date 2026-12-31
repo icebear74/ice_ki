@@ -38,6 +38,8 @@ _EXPECTED_TABLES = {
     "image_reference",
     "research_jobs",
     "research_job_articles",
+    "review_jobs",
+    "review_candidates",
 }
 
 _SCHEMA_FILE = Path(__file__).parent / "schema.sql"

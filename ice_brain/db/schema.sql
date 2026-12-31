@@ -207,3 +207,35 @@ CREATE TABLE IF NOT EXISTS research_job_articles (
     FOREIGN KEY (job_id) REFERENCES research_jobs(id) ON DELETE CASCADE,
     FOREIGN KEY (cache_id) REFERENCES wiki_cache(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS review_jobs (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    user_id VARCHAR(64) NOT NULL,
+    days SMALLINT NOT NULL,
+    cutoff DATETIME NOT NULL,
+    end_at DATETIME NOT NULL,
+    status ENUM('queued', 'running', 'completed', 'applied', 'failed') NOT NULL DEFAULT 'queued',
+    checked_count INT NOT NULL DEFAULT 0,
+    error TEXT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_review_queue (status, id),
+    INDEX idx_review_user (user_id, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS review_candidates (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    job_id BIGINT NOT NULL,
+    source ENUM('user_memory', 'relation_memory', 'memory_knowledge_link', 'relation_knowledge_link') NOT NULL,
+    action ENUM('delete', 'replace', 'add', 'unlink') NOT NULL,
+    memory_id BIGINT NULL,
+    cache_id BIGINT NULL,
+    content TEXT NOT NULL,
+    proposed_content TEXT NULL,
+    category VARCHAR(32) NULL,
+    evidence TEXT NULL,
+    memory_updated_at DATETIME NULL,
+    reason TEXT NOT NULL,
+    INDEX idx_review_candidates_job (job_id, id),
+    FOREIGN KEY (job_id) REFERENCES review_jobs(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

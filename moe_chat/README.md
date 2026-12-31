@@ -102,6 +102,39 @@ Anreicherung und bleiben bei einem Neustart erhalten; `Statistik` zeigt
 Erinnerungen, verknüpfte Quellen und die letzten fünf Aufträge mit Status.
 „Umfassend“ bezeichnet diese begrenzte Recherche, keine vollständige Abdeckung.
 
+### Erinnerungen erneut analysieren
+
+`analysiere die letzten 2 Tage neu` startet eine Neuanalyse im Hintergrund
+(1–30 Tage, Ziffern verwenden). `Analyse Status` oder `Analyse Status <ID>`
+zeigt den Stand und alle Vorschläge mit Begründung sowie Gesprächszitat oder
+Quellenauszug. Das CPU-Modell schlägt gegebenenfalls das Entfernen oder Verfeinern
+von Erinnerungen, neue persönliche Fakten und das Entfernen unpassender
+Recherche-Verknüpfungen vor. Prüfe die Vorschläge:
+Das kleine Modell kann etwas übersehen oder falsch interpretieren.
+
+Erst `Analyse anwenden <ID>` übernimmt **alle** Vorschläge; Löschen ist dabei
+endgültig. Hat sich eine betroffene Erinnerung seit der Vorschau geändert,
+wird nichts übernommen und eine neue Analyse ist nötig. Grundregeln bleiben
+und Zeitzoneneinstellungen geschützt. Bei geänderten oder gelöschten Erinnerungen werden deren Recherche-
+Verknüpfungen ebenfalls entfernt.
+Gesprächsprotokolle und gemeinsame Wikipedia-Quellen bleiben erhalten.
+Die bestehende automatische Bereinigung läuft davon unabhängig weiter.
+
+Geprüft werden eigene Nachrichten und neu angelegte oder geänderte Erinnerungen
+aus dem Zeitraum. Ohne gespeicherte Nachrichten schlägt der Auftrag fehl. Ein
+Durchlauf ist auf 100 Nachrichten, 80 Erinnerungen, 100 Recherche-Verknüpfungen und 12.000 Zeichen
+Nachrichtentext begrenzt; bei Überschreitung einen kürzeren Zeitraum wählen.
+Viele Erinnerungen erfordern viele Modellaufrufe und können auf der CPU lange
+dauern. Ohne konfiguriertes bzw. verfügbares CPU-Modell startet der Auftrag
+nicht bzw. wartet; das Hauptmodell wird dafür nicht verwendet.
+
+Das Hauptmodell erhält bei jeder normalen Chatantwort Datum und Uhrzeit mit
+der Zeitzone des Browsers (ersatzweise der gespeicherten Zeitzone bzw.
+Europe/Berlin). Bis zu 20 gespeicherte dauerhafte Ortsangaben werden unabhängig
+vom Gesprächsthema übermittelt. Ein Wohnort erscheint dort, sobald die
+modellabhängige Erinnerungsextraktion ihn als dauerhafte Ortsangabe gespeichert
+hat; vorübergehende Aufenthalte und Arbeitsorte sind nicht automatisch Wohnorte.
+
 **Sicherheit:** Die Oberfläche verlangt ein Passwort, bietet aber kein TLS.
 Nur in einem vertrauenswürdigen, abgesicherten Netz verwenden; für Zugriff
 über andere Netze TLS und eine Firewall konfigurieren und den NodePort

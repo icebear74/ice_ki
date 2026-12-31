@@ -421,9 +421,15 @@ async def startup() -> None:
     try:
         from workers.enrichment import enrichment_loop  # noqa: PLC0415
         from workers.research import research_loop, requeue_interrupted_jobs  # noqa: PLC0415
+        from workers.review import review_loop, requeue_interrupted_reviews  # noqa: PLC0415
         await asyncio.to_thread(requeue_interrupted_jobs)
+        await asyncio.to_thread(requeue_interrupted_reviews)
         asyncio.ensure_future(enrichment_loop(background_llm_manager))
         asyncio.ensure_future(research_loop(background_llm_manager))
+        if cpu_model:
+            asyncio.ensure_future(review_loop(background_llm_manager))
+        else:
+            logger.warning("Review worker disabled: ICE_CPU_MODEL is not configured.")
         logger.info("Enrichment background loop registered.")
     except Exception as exc:  # noqa: BLE001
         logger.warning("Could not start enrichment loop: %s", exc)
@@ -1592,6 +1598,71 @@ async def chat_completion(
     user_id = authed_user_id or request.user or "default"
     last_message = request.messages[-1].content if request.messages else ""
 
+    review_request = re.fullmatch(
+        r"\s*analysier(?:e)?\s+die\s+letzten\s+(\d+|ein(?:en)?|zwei|drei|vier|fünf|sieben)\s+tage?\s+neu\s*[.!]?\s*",
+        last_message, re.IGNORECASE,
+    )
+    review_status = re.fullmatch(r"\s*analyse\s+status(?:\s+(\d+))?\s*[.!?]?\s*", last_message, re.IGNORECASE)
+    review_apply = re.fullmatch(r"\s*analyse\s+anwenden\s+(\d+)\s*[.!]?\s*", last_message, re.IGNORECASE)
+    if review_request or review_status or review_apply:
+        if not authed_user_id:
+            return JSONResponse(status_code=401, content={"error": "Für die Neuanalyse ist eine Anmeldung erforderlich."})
+        from db.review import apply_review, create_review, get_review  # noqa: PLC0415
+        try:
+            if review_request:
+                if not os.environ.get("ICE_CPU_MODEL", "").strip():
+                    return JSONResponse(status_code=503, content={"error": "Die Neuanalyse benötigt ein konfiguriertes CPU-Modell (ICE_CPU_MODEL)."})
+                token = review_request.group(1).lower()
+                words = {"ein": 1, "einen": 1, "zwei": 2, "drei": 3, "vier": 4, "fünf": 5, "sieben": 7}
+                days = int(token) if token.isdigit() else words[token]
+                review_id = await asyncio.to_thread(create_review, authed_user_id, days)
+                reply = (
+                    f"Neuanalyse #{review_id} der letzten {days} Tage ist vorgemerkt. "
+                    f"Mit `Analyse Status {review_id}` zeige ich die Vorschläge. "
+                    "Es wird nichts ohne Bestätigung geändert; Gespräche bleiben erhalten."
+                )
+            elif review_apply:
+                review_id = int(review_apply.group(1))
+                count = await asyncio.to_thread(apply_review, authed_user_id, review_id)
+                reply = f"Analyse #{review_id}: {count} Vorschläge übernommen. Gesprächsprotokolle und gemeinsame Quellen bleiben erhalten."
+            else:
+                review_id = int(review_status.group(1)) if review_status.group(1) else None
+                review = await asyncio.to_thread(get_review, authed_user_id, review_id)
+                if review is None:
+                    reply = "Keine passende Neuanalyse gefunden."
+                else:
+                    review_id, days, status, checked, error, proposals = review
+                    labels = {"queued": "wartet", "running": "läuft", "completed": "fertig", "applied": "angewendet", "failed": "fehlgeschlagen"}
+                    reply = f"**Analyse #{review_id}:** {labels.get(status, status)}, Zeitraum {days} Tage, {checked} Erinnerungen geprüft."
+                    if error:
+                        reply += f"\nFehler: {error}"
+                    if status == "completed":
+                        if not proposals:
+                            reply += "\nKeine Änderungen vorgeschlagen."
+                        else:
+                            for action, source, memory_id, content, proposed, reason, evidence in proposals:
+                                title = {"delete": "Entfernen", "replace": "Verfeinern", "add": "Neu", "unlink": "Verknüpfung entfernen"}[action]
+                                kind = "persönliche Erinnerung" if source in {"user_memory", "memory_knowledge_link"} else "Beziehungserinnerung"
+                                reply += f"\n\n**{title} ({kind}):** {content if action != 'add' else proposed}"
+                                if action == "replace":
+                                    reply += f"\n→ {proposed}"
+                                label = "Artikel" if action == "unlink" else "Beleg"
+                                reply += f"\nGrund: {reason}\n{label}: „{evidence}“"
+                            reply += (
+                                f"\n\nMit `Analyse anwenden {review_id}` bestätigst du **alle** Vorschläge. "
+                                "Dabei werden entfernte Erinnerungen endgültig gelöscht; Quellen und Gespräche bleiben erhalten."
+                            )
+            return ChatCompletionResponse(
+                model=request.model,
+                choices=[ChatCompletionChoice(message=ChatMessage(role="assistant", content=reply))],
+                router_intent="review",
+            )
+        except ValueError as exc:
+            return JSONResponse(status_code=400, content={"error": str(exc)})
+        except Exception:
+            logger.exception("Memory review command failed for user %r", authed_user_id)
+            return JSONResponse(status_code=500, content={"error": "Die Neuanalyse ist momentan nicht verfügbar."})
+
     research_request = re.match(
         r"^\s*informier(?:e)?\s+dich\s+(?:(umfassend)\s+)?(?:über|ueber)\s+(.+?)\s*[.!]?\s*$",
         last_message, re.IGNORECASE | re.DOTALL,
@@ -1653,6 +1724,8 @@ async def chat_completion(
             "  `informiere dich über <Thema>` – kleine Wikipedia-Recherche starten",
             "  `informiere dich umfassend über <Thema>` – größere Recherche starten",
             "  `Statistik` – eigene Erinnerungen und Rechercheaufträge anzeigen",
+            "  `analysiere die letzten 2 Tage neu` – Erinnerungen prüfen und Vorschläge erstellen",
+            "  `Analyse Status` – Vorschläge anzeigen; `Analyse anwenden <ID>` – alle bestätigen",
         ]
         if is_admin:
             help_lines += ["", "**Administrator-Befehle:**"]
@@ -2021,7 +2094,7 @@ async def chat_completion(
     # Inject current date/time (in user's timezone) into the system prompt so
     # the model can greet the user correctly (e.g. "Guten Morgen" vs "Guten Abend").
     now = datetime.now(tz=user_tz)
-    now_str = now.strftime("%A, %d. %B %Y, %H:%M Uhr")
+    now_str = now.strftime("%A, %d. %B %Y, %H:%M Uhr") + f" ({user_tz.key})"
     hour = now.hour
     if 5 <= hour < 12:
         greeting = "Guten Morgen"
