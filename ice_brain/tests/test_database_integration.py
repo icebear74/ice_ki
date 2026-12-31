@@ -412,6 +412,40 @@ class DatabaseIntegrationTests(unittest.TestCase):
             call("admin", 2, "main"),
         ])
 
+    def test_response_language_is_saved_per_user_and_always_injected(self):
+        from db.connection import get_connection
+
+        admin = self.client.post("/auth/login", json={"username": "admin", "password": "adminpw8"}).json()["token"]
+        created = self.client.post("/auth/create-user", json={"username": "language-user", "session_token": admin}).json()
+        token = self.client.post("/auth/login", json={"username": "language-user", "password": created["password"]}).json()["token"]
+
+        def chat(session, message):
+            return self.client.post("/v1/chat/completions", json={
+                "session_token": session, "messages": [{"role": "user", "content": message}],
+                "stream": True, "thinking": True,
+            })
+
+        self.assertIn("Englisch", chat(token, "ich bevorzuge antworten in Englisch").text)
+        self.assertEqual(chat(token, "Hallo").status_code, 200)
+        request = next(r for r in reversed(FakeModel.requests) if r["stream"])
+        self.assertIn("Denktext als auch deine Antwort auf Englisch", request["messages"][0]["content"])
+        self.assertEqual(chat(admin, "Hallo").status_code, 200)
+        request = next(r for r in reversed(FakeModel.requests) if r["stream"])
+        self.assertIn("Denktext als auch deine Antwort auf Deutsch", request["messages"][0]["content"])
+        self.assertIn("Deutsch", chat(token, "ich bevorzuge antworten in Deutsch").text)
+        self.assertEqual(chat(token, "Hello").status_code, 200)
+        request = next(r for r in reversed(FakeModel.requests) if r["stream"])
+        self.assertIn("Denktext als auch deine Antwort auf Deutsch", request["messages"][0]["content"])
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT content, is_core, expires_at FROM user_memory "
+                "WHERE user_id = %s AND category = 'response_language'",
+                ("language-user",),
+            )
+            self.assertEqual(cursor.fetchall(), [("Deutsch", 1, None)])
+            cursor.close()
+
     def test_general_pdc_question_does_not_start_a_live_search(self):
         admin = self.client.post("/auth/login", json={
             "username": "admin", "password": "adminpw8",

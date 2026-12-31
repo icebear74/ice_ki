@@ -747,9 +747,7 @@ _ANTI_HALLUCINATION_NOTE = (
     "\n- Wenn du Informationen aus Tools (Web, Wiki) verwendest, zitiere die Quelle immer"
     " mit einem Markdown-Link, z.B. [Artikelname](https://...) oder [Quelle](https://...)."
     "\n- Gib KEINE erfundenen Quellenangaben oder Links an."
-    "\n- Antworte IMMER in der Sprache, in der der Benutzer schreibt."
-    "\n  Wenn er deutsch schreibt, antworte auf deutsch."
-    "\n  Wenn er englisch schreibt, antworte auf englisch. Passe dich dynamisch an."
+    "\n- Beachte die vorgegebene bevorzugte Sprache des Benutzers."
 )
 
 # Detects death mentions in wiki content (German + English).
@@ -1622,6 +1620,25 @@ async def chat_completion(
     user_id = authed_user_id or request.user or "default"
     last_message = request.messages[-1].content if request.messages else ""
 
+    from db.language import get_response_language, parse_language_preference, set_response_language  # noqa: PLC0415
+    language_preference = parse_language_preference(last_message)
+    if language_preference:
+        if not authed_user_id:
+            return JSONResponse(status_code=401, content={"error": "Zum Speichern der Sprache ist eine Anmeldung erforderlich."})
+        try:
+            await asyncio.to_thread(set_response_language, authed_user_id, language_preference)
+        except Exception:
+            logger.exception("Could not save response language for user %r", authed_user_id)
+            return JSONResponse(status_code=500, content={"error": "Die Sprachpräferenz konnte nicht gespeichert werden."})
+        return ChatCompletionResponse(
+            model=request.model,
+            choices=[ChatCompletionChoice(message=ChatMessage(
+                role="assistant",
+                content=f"Deine bevorzugte Antwortsprache ist jetzt {language_preference}.",
+            ))],
+            router_intent="language_preference",
+        )
+
     review_request = re.fullmatch(
         r"\s*analysier(?:e)?\s+die\s+letzten\s+(\d+|ein(?:en)?|zwei|drei|vier|fünf|sieben)\s+tage?"
         r"\s+(?:mit\s+(?:dem\s+)?(hauptmodell|cpu(?:-modell)?)\s+neu"
@@ -2128,8 +2145,7 @@ async def chat_completion(
             "Bei bloßen Namen, Gesprächsfragmenten und Aussagen über Bekannte keine Wikipedia-Suche; "
             "verwechsle private Bekannte nicht mit gleichnamigen Prominenten.\n"
             "7. Wenn du Informationen aus Tools verwendest, zitiere die Quelle mit einem Markdown-Link.\n"
-            "8. ANTWORTE IMMER IN DER SPRACHE, IN DER DER BENUTZER SCHREIBT. "
-            "Deutsch → Deutsch, Englisch → Englisch, andere Sprache → dieselbe Sprache.\n"
+            "8. Beachte die vorgegebene bevorzugte Sprache des Benutzers.\n"
             "9. Wenn du Wikipedia-Quellen zitierst, formatiere sie IMMER als klickbare Markdown-Links: [Titel – Wikipedia](URL).\n"
             "10. Bilder anzeigen: Wenn im Kontext eine Zeile 'Bild: ![Titel](URL)' steht, "
             "kopiere diese Zeile EXAKT in deine Antwort – sie wird als Bild gerendert. "
@@ -2149,13 +2165,15 @@ async def chat_completion(
                     "bevor du auf die aktuelle Nachricht eingehst."
                 )
 
-    # Spracherkennungs-Hinweis (für nicht-authentifizierte Benutzer ohne tool_note)
-    lang_note = ""
-    if user_id == "default":
-        lang_note = (
-            "\n\nANTWORTE IMMER IN DER SPRACHE, IN DER DER BENUTZER SCHREIBT. "
-            "Deutsch → Deutsch, Englisch → Englisch, andere Sprache → dieselbe Sprache."
-        )
+    try:
+        response_language = await asyncio.to_thread(get_response_language, authed_user_id) if authed_user_id else None
+    except Exception:
+        logger.exception("Could not load response language for user %r", authed_user_id)
+        return JSONResponse(status_code=500, content={"error": "Die Sprachpräferenz konnte nicht geladen werden."})
+    lang_note = (
+        f"\n\nSPRACHVORGABE: Formuliere sowohl deinen Denktext als auch deine Antwort auf "
+        f"{response_language or 'Deutsch'}. Dies ist die bevorzugte Sprache des Benutzers."
+    )
 
     # Build the system prompt additions.
     # Correction live wiki goes FIRST so the model sees it before everything else.
@@ -2167,7 +2185,7 @@ async def chat_completion(
     )
 
     if _correction_live:
-        system_additions = f"{live_wiki_section}\n\n{_WIKI_PRIORITY_NOTE}\n\n{time_note}{tool_note}{lang_note}{_ANTI_HALLUCINATION_NOTE}"
+        system_additions = f"{live_wiki_section}\n\n{_WIKI_PRIORITY_NOTE}\n\n{time_note}{tool_note}{_ANTI_HALLUCINATION_NOTE}"
         if memory_section:
             system_additions = f"{system_additions}\n\n{memory_section}"
         if disambig_section:
@@ -2179,7 +2197,7 @@ async def chat_completion(
         if weather_section:
             system_additions = f"{system_additions}\n\n{weather_section}"
     else:
-        system_additions = f"{time_note}{tool_note}{lang_note}{_ANTI_HALLUCINATION_NOTE}"
+        system_additions = f"{time_note}{tool_note}{_ANTI_HALLUCINATION_NOTE}"
         if memory_section:
             system_additions = f"{system_additions}\n\n{memory_section}"
         if disambig_section:
@@ -2196,6 +2214,7 @@ async def chat_completion(
     default_prompt = os.environ.get("ICE_SYSTEM_PROMPT", "").strip()
     if default_prompt:
         system_additions = f"{default_prompt}\n\n{system_additions}"
+    system_additions += lang_note
     messages = list(request.messages)
     if messages and messages[0].role == "system":
         messages[0] = ChatMessage(

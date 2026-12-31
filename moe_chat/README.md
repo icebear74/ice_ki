@@ -66,6 +66,12 @@ geändert werden. Selbst gewählte Passwörter benötigen mindestens acht Zeiche
 Thinking ist zunächst eingeschaltet und lässt sich pro Browser umstellen.
 Der angezeigte Denktext stammt vom Modell und belegt keine tatsächliche
 Ausführung von Code oder Überprüfung von Fakten.
+Standardmäßig werden Denktext und Antwort auf Deutsch angefordert. Angemeldete
+Benutzer können mit `ich bevorzuge antworten in Englisch` eine andere Sprache
+dauerhaft als persönliche Grundeinstellung speichern und durch denselben Satz
+mit einer anderen Sprache ändern. Die Sprache wird bei jeder Modellantwort
+berücksichtigt, auch wenn sie thematisch nicht zur Frage passt. Das Modell
+kann die Vorgabe trotzdem missachten; feste Befehlsmeldungen bleiben Deutsch.
 
 Über **Befehle** neben dem Chat-Eingabefeld lassen sich Hilfe, Statistik,
 Recherche und Neuanalyse auswählen; Administratoren finden dort auch die
