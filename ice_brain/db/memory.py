@@ -66,6 +66,21 @@ _GENERAL_KNOWLEDGE_QUESTION_RE = re.compile(
     r"was\s+ist|wer\s+ist|erzähl\s+mir\s+über)\b",
     re.IGNORECASE,
 )
+_SELF_DISCLOSURE_RE = re.compile(
+    r"\b(?:ich|mich|mir|mein(?:e|en|em|er|es)?|uns(?:ere|er|em|en)?)\b",
+    re.IGNORECASE,
+)
+
+
+def has_explicit_self_disclosure(text: str) -> bool:
+    """Return whether a normal-sized message explicitly refers to the speaker."""
+    if len(text) > 12000 or re.search(
+        r"<\?xml\b|<table_data\b|<row\b|<field\b|```",
+        text,
+        re.IGNORECASE,
+    ):
+        return False
+    return bool(_SELF_DISCLOSURE_RE.search(text))
 
 _TTL_MAP: dict[str, int] = {
     "1h": 1,
@@ -95,7 +110,8 @@ CRITICAL RULES:
 - Output ONLY the JSON – no prose, no markdown fences.
 - "temporal": "permanent" for lasting facts, "current" for right-now, "past" for one-time past events.
 - "ttl": null for permanent, "2h"/"24h"/"48h" for temporary.
-- Also extract facts from INDIRECT or QUESTION-FORM statements. "wusstest du dass ich Kaffee mag?" still reveals "Mag Kaffee" – extract it.
+- Extract question-form statements only when they explicitly disclose a fact about the user, such as "wusstest du dass ich Kaffee mag?".
+- Never treat hypotheticals, puzzles, examples, quoted/copied text, or general questions as the user's own facts.
 - Possessives ("mein", "meine", "my") reveal ownership/preferences – always extract them.
 
 ANTI-HALLUCINATION:
@@ -789,6 +805,10 @@ def extract_memories_sync(
         and not re.search(r"\b(?:ich|mein(?:e|en|em|er)?)\b", user_message, re.IGNORECASE)
     ):
         logger.info("Memory extraction skipped for general knowledge question without user disclosure.")
+        return
+
+    if not has_explicit_self_disclosure(user_message):
+        logger.info("Memory extraction skipped: no explicit personal self-disclosure.")
         return
 
     try:

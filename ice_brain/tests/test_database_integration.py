@@ -8,7 +8,7 @@ import threading
 import types
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from unittest.mock import call, patch
+from unittest.mock import Mock, call, patch
 
 import numpy as np
 from fastapi.testclient import TestClient
@@ -388,6 +388,19 @@ class DatabaseIntegrationTests(unittest.TestCase):
         self.assertIs(response.call_args.args[0], main_manager)
         job = get_review("main-reviewer", job_id)
         self.assertEqual((job[2], job[5]), ("completed", "main"))
+
+    def test_review_does_not_extract_facts_from_a_puzzle_without_self_disclosure(self):
+        from workers.review import _proposals
+
+        manager = Mock()
+        result = _proposals(
+            manager,
+            ["In einem System gelten Regeln. Ein Admin stellt fest, dass ein Snapshot gelöscht wurde."],
+            [],
+            [],
+        )
+        self.assertEqual(result, [])
+        manager.chat_completion.assert_not_called()
 
     def test_main_model_review_command_does_not_require_cpu_model(self):
         admin = self.client.post("/auth/login", json={

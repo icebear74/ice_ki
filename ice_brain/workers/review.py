@@ -6,6 +6,7 @@ import logging
 import re
 
 from db.connection import get_connection
+from db.memory import has_explicit_self_disclosure
 
 logger = logging.getLogger(__name__)
 MAX_MEMORIES = 80
@@ -208,6 +209,8 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
                            None, article, updated_at, reason.strip()))
 
     for message in messages:
+        if not has_explicit_self_disclosure(message):
+            continue
         result = _validated_response(
             manager,
             "Extrahiere höchstens drei ausdrücklich vom Benutzer über sich selbst genannte neue Fakten. "

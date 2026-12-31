@@ -16,6 +16,34 @@ class MemoryExtractionTests(unittest.TestCase):
         manager.chat_completion.assert_not_called()
         upsert.assert_not_called()
 
+    def test_puzzle_without_personal_disclosure_is_not_extracted(self):
+        manager = Mock()
+        puzzle = (
+            "In einem System gibt es Regeln. Wenn der Dienst im Wartungsmodus lief, "
+            "dann ist das Backup fehlgeschlagen. Heute Morgen stellt ein Admin fest, "
+            "dass ein Snapshot gelöscht wurde."
+        )
+        with patch.object(memory, "_upsert_fact") as upsert:
+            memory.extract_memories_sync("alice", puzzle, manager)
+        manager.chat_completion.assert_not_called()
+        upsert.assert_not_called()
+
+    def test_pasted_memory_export_is_not_extracted_as_user_facts(self):
+        manager = Mock()
+        export = '<?xml version="1.0"?><table_data><row><field>Ich trinke Espresso</field></row></table_data>'
+        with patch.object(memory, "_upsert_fact") as upsert:
+            memory.extract_memories_sync("alice", export, manager)
+        manager.chat_completion.assert_not_called()
+        upsert.assert_not_called()
+
+    def test_personal_question_with_self_disclosure_still_extracts(self):
+        manager = Mock()
+        manager.is_ready.return_value = True
+        manager.wait_until_ready.return_value = True
+        manager.chat_completion.return_value = json.dumps({"facts": []})
+        memory.extract_memories_sync("alice", "Wusstest du, dass ich gern Achterbahn fahre?", manager)
+        manager.chat_completion.assert_called_once()
+
     def test_cpu_retries_bad_mood_and_retains_explicit_favorites(self):
         manager = Mock(compact_memory_extraction=True)
         manager.is_ready.return_value = True
