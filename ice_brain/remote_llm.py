@@ -1,7 +1,4 @@
-"""Inference adapter for one llama-server instance.
-
-Not yet connected to the application or its deployment.
-"""
+"""Inference adapter for one llama-server instance."""
 
 from __future__ import annotations
 

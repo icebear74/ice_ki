@@ -121,6 +121,8 @@ def _run_schema(pool: mysql.connector.pooling.MySQLConnectionPool) -> None:
             try:
                 cursor.execute(stmt)
             except mysql.connector.Error as exc:
+                if os.environ.get("ICE_REQUIRE_AUTH") == "1":
+                    raise
                 logger.warning("Schema statement skipped (%s): %.120s …", exc.errno, stmt[:120])
         conn.commit()
         cursor.close()
@@ -206,6 +208,8 @@ def _ensure_embedding_columns(pool: mysql.connector.pooling.MySQLConnectionPool,
                     )
                     logger.info("Embedding column %s.%s added.", table, column)
                 except mysql.connector.Error as exc:
+                    if os.environ.get("ICE_DB_PRECREATED") == "1":
+                        raise
                     logger.warning("Could not add embedding column %s.%s: %s", table, column, exc)
         cursor.close()
     finally:
@@ -226,6 +230,8 @@ def _ensure_extra_columns(pool: mysql.connector.pooling.MySQLConnectionPool, db_
                     conn.commit()
                     logger.info("Column %s.%s added.", table, column)
                 except mysql.connector.Error as exc:
+                    if os.environ.get("ICE_DB_PRECREATED") == "1":
+                        raise
                     logger.warning("Could not add column %s.%s: %s", table, column, exc)
         cursor.close()
     finally:
@@ -244,17 +250,22 @@ def init_db() -> None:
     """
     global _pool  # noqa: PLW0603
     cfg = _get_mysql_cfg()
-    _ensure_database(cfg)
-    _pool = _create_pool(cfg)
-    missing = _missing_tables(_pool, cfg["database"])
+    if os.environ.get("ICE_DB_PRECREATED") != "1":
+        _ensure_database(cfg)
+    pool = _create_pool(cfg)
+    missing = _missing_tables(pool, cfg["database"])
     if missing:
         logger.info("Missing tables %s – running schema.sql …", missing)
-        _run_schema(_pool)
+        _run_schema(pool)
+        missing = _missing_tables(pool, cfg["database"])
+        if missing:
+            raise RuntimeError(f"Database schema is incomplete: {sorted(missing)}")
     else:
         logger.info("All tables present.")
     # Always run migrations (idempotent) – adds missing columns to existing tables.
-    _ensure_embedding_columns(_pool, cfg["database"])
-    _ensure_extra_columns(_pool, cfg["database"])
+    _ensure_embedding_columns(pool, cfg["database"])
+    _ensure_extra_columns(pool, cfg["database"])
+    _pool = pool
 
 
 @contextmanager

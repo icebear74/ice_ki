@@ -1,4 +1,90 @@
-# MoE-Chat für die Tesla P100
+# MoE-Chat mit ice_brain für die Tesla P100
+
+## Integrierte Version starten
+
+Diese Variante verbindet die ice_brain-Oberfläche, benutzergetrennte
+Erinnerungen und Recherche mit dem MoE. Der Modellserver und ice_brain laufen
+im selben Pod; nur ice_brain ist über Port 30862 erreichbar. Der Modellserver
+lauscht ausschließlich auf `127.0.0.1` im Pod. Für Chat, Router,
+Erinnerungsextraktion und Hintergrundjobs wird dasselbe Modell verwendet;
+Embeddings laufen auf der CPU. Modellanfragen werden serialisiert, sodass
+Hintergrundaufgaben eine Chatantwort verzögern können.
+
+Voraussetzungen sind ein **x86-64**-Node mit P100, k3s und NVIDIA-Runtime wie
+unten beschrieben, MariaDB **ab 11.7**, das Kommando `mariadb` oder `mysql`
+und lokaler MariaDB-Rootzugriff auf dem Node. Docker und k3s müssen die Registry
+erreichen. MariaDB muss auf der für den Pod erreichbaren Node-IP an Port 3306
+lauschen; `bind-address` und Firewall gegebenenfalls selbst anpassen. Das
+Skript verändert die MariaDB-Serverkonfiguration nicht. Zusätzlich zum
+Modellcache benötigt `/mnt/data` Platz für den CPU-Embedding-Cache und die
+Container-Images. Die ersten Downloads benötigen Internet.
+
+Auf dem Ziel-Node im Repository ausführen:
+
+```bash
+cd moe_chat
+sudo ./deploy-brain.sh 192.168.188.8:5000 ice-nas
+```
+
+Das erste Argument ist die Registry-Adresse **aus Sicht des k3s-Nodes**, das
+zweite sein `kubernetes.io/hostname`-Label. Standardmäßig pusht Docker an
+`127.0.0.1:5000`; bei Bedarf können `PUSH_REGISTRY`, `IMAGE_TAG` und
+`ICE_DB_HOST` mit `sudo env ...` gesetzt werden. `ICE_DB_HOST` ist die aus dem
+Pod erreichbare MariaDB-Adresse und muss auch vom Node erreichbar sein.
+
+Das Skript legt die separate Datenbank und den eingeschränkten DB-Benutzer
+`ice_brain_moe_v1` an, erstellt das Kubernetes Secret
+`ice-brain-credentials`, baut beide Images und wartet auf den Rollout.
+Bestehende Datenbanken werden weder gelöscht noch migriert. Existiert die
+neue Datenbank oder der Benutzer bereits ohne das Secret, bricht das Skript
+ab, statt unbekannte Daten zu übernehmen oder Zugangsdaten zu überschreiben.
+Bei erneutem Aufruf wird das vorhandene Secret wiederverwendet. Tabellen und
+Benutzerkonten bleiben bei Pod-Neustarts erhalten; Sessions nicht.
+
+Nach dem Start `http://<node-ip>:30862` öffnen. Der erste Login ist `admin`;
+das Initialpasswort zeigt dieser Befehl auf dem Node:
+
+```bash
+kubectl -n moe-chat get secret ice-brain-credentials -o jsonpath='{.data.admin-password}' | base64 --decode; echo
+```
+
+Das Passwort anschließend in der Oberfläche ändern. Danach enthält das Secret
+weiterhin das **ursprüngliche** Bootstrap-Passwort, nicht das neue Passwort.
+Admins können weitere Konten über **Benutzer anlegen** erstellen; deren
+Initialpasswort wird einmal angezeigt und sollte ebenfalls geändert werden.
+Thinking ist zunächst eingeschaltet und lässt sich pro Browser umstellen.
+Der angezeigte Denktext stammt vom Modell und belegt keine tatsächliche
+Ausführung von Code oder Überprüfung von Fakten.
+
+Der sichtbare Chatverlauf wird beim Neuladen nicht wiederhergestellt.
+Gesprächsprotokolle und erlernte Erinnerungen liegen in MariaDB und können
+persönliche Daten enthalten; Datenbank und Backups entsprechend schützen.
+
+Die Systemvorgabe steht in `k8s/brain.yaml` in der ConfigMap
+`ice-brain-config` unter `system-prompt`. Nach Änderungen das Deploy-Skript
+erneut ausführen. Modell- und Embedding-Caches liegen dauerhaft unter
+`/mnt/data/moe-chat` beziehungsweise `/mnt/data/ice-brain`.
+Beim ersten Start können Modell- und Embedding-Downloads länger dauern:
+
+```bash
+kubectl -n moe-chat get pods
+kubectl -n moe-chat logs -f deployment/moe-chat -c brain
+kubectl -n moe-chat logs -f deployment/moe-chat -c server
+```
+
+**Sicherheit:** Die Oberfläche verlangt ein Passwort, bietet aber kein TLS.
+Nur in einem vertrauenswürdigen, abgesicherten Netz verwenden; für Zugriff
+über andere Netze TLS und eine Firewall konfigurieren und den NodePort
+direkt gegen Umgehung schützen. Kubernetes-Secrets sind für entsprechend
+berechtigte Clusterbenutzer lesbar. MariaDB-Zugang und Web-/Wikipedia-Recherche
+benötigen die jeweils passende Netzwerkfreigabe. Die GPU-Anzeige im Backend
+ist nicht garantiert verfügbar, da nur der Modellcontainer die GPU erhält.
+
+**Wichtig:** Das bisherige `deploy.sh` unten installiert weiterhin den alten,
+nicht authentifizierten Einzelserver und ersetzt damit die integrierte
+Variante. Für ice_brain ausschließlich `deploy-brain.sh` verwenden.
+
+## Bisheriger eigenständiger MoE-Chat
 
 Eigenständiger Chat mit der integrierten Weboberfläche von llama.cpp und
 `Qwen3-30B-A3B` in Q4_K_M: 30,5 Milliarden Parameter insgesamt, davon rund

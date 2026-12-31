@@ -60,6 +60,18 @@ class ChatCompletionRequest(BaseModel):
     # When True (default), <think>…</think> blocks are stripped from the
     # assistant response before it is returned to the client.
     strip_thinking: bool = True
+    thinking: bool = True
+
+
+class CreateUserRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    session_token: str
+
+
+class ChangePasswordRequest(BaseModel):
+    session_token: str
+    current_password: str
+    new_password: str = Field(min_length=12, max_length=256)
 
 
 # ---------------------------------------------------------------------------

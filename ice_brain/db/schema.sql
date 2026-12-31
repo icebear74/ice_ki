@@ -1,7 +1,7 @@
 -- ICE BRAIN Database Schema
 -- Wird automatisch von connection.py ausgeführt wenn die Tabellen fehlen.
 --
--- Mindestvoraussetzung: MariaDB 11.8 LTS (nativer VECTOR-Datentyp + HNSW-Index).
+-- Mindestvoraussetzung: MariaDB 11.7 (nativer VECTOR-Datentyp).
 -- MySQL wird nicht mehr unterstützt.
 
 CREATE TABLE IF NOT EXISTS users (

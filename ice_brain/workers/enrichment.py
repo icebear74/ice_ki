@@ -82,13 +82,13 @@ def enrich_pending_memories(llm_manager: "LLMManager") -> None:
 
     # Check if the main model lock is currently held (busy during inference).
     # We do a non-blocking acquire; if it fails the model is in use.
-    from llm_manager import _ModelHandle  # noqa: PLC0415 (internal, same package)
-    handle = llm_manager._models.get("main")  # noqa: SLF001
-    if handle is not None and not handle.lock.acquire(blocking=False):
+    handle = getattr(llm_manager, "_models", {}).get("main")
+    model_lock = getattr(llm_manager, "lock", None) or getattr(handle, "lock", None)
+    if model_lock is not None and not model_lock.acquire(blocking=False):
         logger.info("Enrichment skipped – main model is busy.")
         return
-    if handle is not None:
-        handle.lock.release()
+    if model_lock is not None:
+        model_lock.release()
 
     try:
         _run_enrichment(llm_manager)

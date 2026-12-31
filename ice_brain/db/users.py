@@ -56,8 +56,8 @@ def verify_password(plain: str, stored: str) -> bool:
 # Account helpers
 # ---------------------------------------------------------------------------
 
-def create_user(username: str, role: str = "user") -> str:
-    """Create a new user account with no password set (first-login state).
+def create_user(username: str, role: str = "user", password: str | None = None) -> str:
+    """Create a user, optionally setting an initial password.
 
     Returns the new user_id.
     Raises an IntegrityError (mysql-connector) if the username already exists.
@@ -66,8 +66,8 @@ def create_user(username: str, role: str = "user") -> str:
     with get_connection() as conn:
         cursor = conn.cursor()
         cursor.execute(
-            "INSERT INTO users (user_id, username, role) VALUES (%s, %s, %s)",
-            (user_id, username, role),
+            "INSERT INTO users (user_id, username, role, password_hash) VALUES (%s, %s, %s, %s)",
+            (user_id, username, role, hash_password(password) if password else None),
         )
         conn.commit()
         cursor.close()

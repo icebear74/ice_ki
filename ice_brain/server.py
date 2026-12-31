@@ -47,6 +47,8 @@ from models import (
     ChatCompletionRequest,
     ChatCompletionResponse,
     ChatMessage,
+    ChangePasswordRequest,
+    CreateUserRequest,
     LoginRequest,
     LoginResponse,
     SetPasswordRequest,
@@ -57,7 +59,7 @@ from router import IntentRouter
 # ---------------------------------------------------------------------------
 # Logging
 # ---------------------------------------------------------------------------
-_LOG_DIR = _HERE / "logs"
+_LOG_DIR = Path(os.environ.get("ICE_BRAIN_LOG_DIR", _HERE / "logs"))
 _LOG_DIR.mkdir(exist_ok=True)
 
 logging.basicConfig(
@@ -182,7 +184,7 @@ _BLOCK_DURATION_SEC = 60 * 60  # 60 minutes
 
 def _get_client_ip(request: Request) -> str:
     """Extract client IP, respecting X-Forwarded-For behind a reverse proxy."""
-    forwarded = request.headers.get("X-Forwarded-For")
+    forwarded = request.headers.get("X-Forwarded-For") if os.environ.get("ICE_REQUIRE_AUTH") != "1" else None
     if forwarded:
         return forwarded.split(",")[0].strip()
     return request.client.host if request.client else "unknown"
@@ -330,8 +332,13 @@ async def startup() -> None:
     except ImportError:
         pass
 
-    # 2. Load LLMs – abort if any model fails to load or smoke-test
-    if models_cfg:
+    # 2. Use the existing llama-server when configured, otherwise load local models.
+    remote_url = os.environ.get("ICE_REMOTE_LLM_URL")
+    if remote_url:
+        from remote_llm import RemoteLLMManager  # noqa: PLC0415
+        global llm_manager  # noqa: PLW0603
+        llm_manager = RemoteLLMManager(remote_url, os.environ.get("ICE_REMOTE_LLM_MODEL", "qwen3-30b-a3b"))
+    elif models_cfg:
         failed = llm_manager.load_all(models_cfg)
         if failed:
             logger.critical(
@@ -351,6 +358,8 @@ async def startup() -> None:
     try:
         init_db()
     except Exception as exc:  # noqa: BLE001
+        if os.environ.get("ICE_REQUIRE_AUTH") == "1":
+            raise RuntimeError("Database initialization failed") from exc
         logger.error("DB init failed: %s", exc)
         logger.error(
             "The server will run without database support until MySQL is reachable."
@@ -359,17 +368,33 @@ async def startup() -> None:
     # 4b. One-time wiki cache rebuild: clear old entries that have no image_url so
     #     the enrichment worker re-fetches them with the new image pipeline.
     #     Only runs when wiki_cache rows exist but NONE have image_url populated yet.
-    try:
-        _reset_wiki_cache_if_no_images()
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Wiki cache reset check failed (non-fatal): %s", exc)
+    if os.environ.get("ICE_DB_PRECREATED") != "1":
+        try:
+            _reset_wiki_cache_if_no_images()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Wiki cache reset check failed (non-fatal): %s", exc)
 
     # 5. Ensure admin user exists
     try:
-        from db.users import ensure_admin_user  # noqa: PLC0415
+        from db.users import create_user, ensure_admin_user  # noqa: PLC0415
         admin_username = getattr(config, "ADMIN_USER", "admin") if "config" in sys.modules else "admin"
-        ensure_admin_user(admin_username)
+        if os.environ.get("ICE_REQUIRE_AUTH") == "1":
+            from db.connection import get_connection  # noqa: PLC0415
+            with get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("SELECT COUNT(*) FROM users WHERE role = 'admin' AND password_hash IS NOT NULL")
+                admins = cursor.fetchone()[0]
+                cursor.close()
+            if not admins:
+                password = os.environ.get("ICE_ADMIN_PASSWORD", "")
+                if len(password) < 12:
+                    raise RuntimeError("ICE_ADMIN_PASSWORD must contain at least 12 characters")
+                create_user(admin_username, role="admin", password=password)
+        else:
+            ensure_admin_user(admin_username)
     except Exception as exc:  # noqa: BLE001
+        if os.environ.get("ICE_REQUIRE_AUTH") == "1":
+            raise RuntimeError("Admin initialization failed") from exc
         logger.error("Could not ensure admin user: %s", exc)
 
     logger.info("ice_brain ready.  Model status: %s", llm_manager.get_status())
@@ -399,8 +424,11 @@ async def startup() -> None:
         if emb_gpu is not None:
             configure_embedding_device(f"cuda:{emb_gpu}")
             logger.info("Embedding model will use GPU %d (cuda:%d).", emb_gpu, emb_gpu)
-        load_embedding_model()
+        if not load_embedding_model() and os.environ.get("ICE_REQUIRE_AUTH") == "1":
+            raise RuntimeError("Embedding model could not be loaded")
     except Exception as exc:  # noqa: BLE001
+        if os.environ.get("ICE_REQUIRE_AUTH") == "1":
+            raise RuntimeError("Embedding model initialization failed") from exc
         logger.warning("Embedding model pre-load raised unexpected error: %s", exc)
 
 
@@ -439,12 +467,19 @@ async def health() -> dict:
     return {"status": "ok", "models": llm_manager.get_status()}
 
 
+@app.get("/ready")
+async def readiness() -> Response:
+    if not await asyncio.to_thread(llm_manager.is_ready, "main"):
+        return JSONResponse(status_code=503, content={"status": "model not ready"})
+    return JSONResponse(content={"status": "ok"})
+
+
 # ---------------------------------------------------------------------------
 # Auth routes
 # ---------------------------------------------------------------------------
 
 @app.post("/auth/login", response_model=LoginResponse)
-async def auth_login(req: LoginRequest, request: Request) -> LoginResponse:
+async def auth_login(req: LoginRequest, request: Request, response: Response) -> LoginResponse:
     from db.users import authenticate  # noqa: PLC0415
     from db.connection import get_connection  # noqa: PLC0415
 
@@ -472,6 +507,8 @@ async def auth_login(req: LoginRequest, request: Request) -> LoginResponse:
     _clear_failed_logins(client_ip)
 
     user_id, first_login = result
+    if first_login and os.environ.get("ICE_REQUIRE_AUTH") == "1":
+        return JSONResponse(status_code=401, content={"error": "Konto nicht eingerichtet."})
 
     # Fetch role for response
     try:
@@ -492,6 +529,8 @@ async def auth_login(req: LoginRequest, request: Request) -> LoginResponse:
             blocked_notifications = alerts
 
     token = None if first_login else _new_token(user_id)
+    if token and os.environ.get("ICE_REQUIRE_AUTH") == "1":
+        response.set_cookie("ice_session", token, httponly=True, samesite="strict", path="/")
     return LoginResponse(
         user_id=user_id,
         username=req.username,
@@ -504,6 +543,8 @@ async def auth_login(req: LoginRequest, request: Request) -> LoginResponse:
 
 @app.post("/auth/set-password")
 async def auth_set_password(req: SetPasswordRequest) -> dict:
+    if os.environ.get("ICE_REQUIRE_AUTH") == "1":
+        return JSONResponse(status_code=403, content={"error": "Nicht verfügbar."})
     from db.users import is_first_login, set_password  # noqa: PLC0415
     from db.connection import get_connection  # noqa: PLC0415
 
@@ -531,6 +572,56 @@ async def auth_set_password(req: SetPasswordRequest) -> dict:
 
     token = _new_token(req.user_id)
     return {"ok": True, "user_id": req.user_id, "username": username, "role": role, "token": token}
+
+
+@app.post("/auth/create-user")
+async def auth_create_user(req: CreateUserRequest) -> dict:
+    user_id = _resolve_token(req.session_token)
+    if not user_id:
+        return JSONResponse(status_code=401, content={"error": "Nicht authentifiziert."})
+    if _get_user_role(user_id) != "admin":
+        return JSONResponse(status_code=403, content={"error": "Nur Administratoren können Benutzer anlegen."})
+    username = req.username.strip()
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", username):
+        return JSONResponse(status_code=400, content={"error": "Benutzername: nur Buchstaben, Zahlen, Punkt, Unterstrich und Bindestrich."})
+    from db.users import create_user  # noqa: PLC0415
+    from mysql.connector import IntegrityError  # noqa: PLC0415
+    password = secrets.token_urlsafe(18)
+    try:
+        create_user(username, password=password)
+    except IntegrityError as exc:
+        logger.warning("Cannot create user %r: %s", username, exc)
+        return JSONResponse(status_code=409, content={"error": "Benutzer existiert bereits."})
+    return {"username": username, "password": password}
+
+
+@app.post("/auth/logout")
+async def auth_logout(req: CreateUserRequest, response: Response) -> dict:
+    _sessions.pop(req.session_token, None)
+    response.delete_cookie("ice_session", path="/")
+    return {"ok": True}
+
+
+@app.post("/auth/change-password")
+async def auth_change_password(req: ChangePasswordRequest, response: Response) -> dict:
+    user_id = _resolve_token(req.session_token)
+    if not user_id:
+        return JSONResponse(status_code=401, content={"error": "Nicht authentifiziert."})
+    from db.connection import get_connection  # noqa: PLC0415
+    from db.users import set_password, verify_password  # noqa: PLC0415
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT password_hash FROM users WHERE user_id = %s", (user_id,))
+        row = cursor.fetchone()
+        cursor.close()
+    if not row or not row[0] or not verify_password(req.current_password, row[0]):
+        return JSONResponse(status_code=403, content={"error": "Aktuelles Passwort ist falsch."})
+    set_password(user_id, req.new_password)
+    for token, session in list(_sessions.items()):
+        if session.user_id == user_id:
+            _sessions.pop(token, None)
+    response.delete_cookie("ice_session", path="/")
+    return {"ok": True}
 
 
 _WIKI_SNIPPET_MAX_CHARS = 800  # max characters per wiki chunk injected into the system prompt
@@ -1043,6 +1134,45 @@ _TOOL_CALL_RE = re.compile(
     re.IGNORECASE,
 )
 
+
+class _ToolCallStreamFilter:
+    """Keep tool markers out of streamed text, including across chunk boundaries."""
+
+    def __init__(self) -> None:
+        self.pending = ""
+        self.calls: list[tuple[str, str]] = []
+
+    def feed(self, text: str) -> str:
+        self.pending += text
+        out: list[str] = []
+        while self.pending:
+            start = self.pending.find("[")
+            if start < 0:
+                out.append(self.pending)
+                self.pending = ""
+                break
+            out.append(self.pending[:start])
+            self.pending = self.pending[start:]
+            end = self.pending.find("]")
+            if end < 0:
+                if len(self.pending) <= 300:
+                    break
+                out.append(self.pending[0])
+                self.pending = self.pending[1:]
+                continue
+            marker, self.pending = self.pending[:end + 1], self.pending[end + 1:]
+            match = _TOOL_CALL_RE.fullmatch(marker)
+            if match:
+                self.calls.append((match.group(1).upper(), match.group(2).strip()))
+            else:
+                out.append(marker)
+        return "".join(out)
+
+    def flush(self) -> str:
+        remaining, self.pending = self.pending, ""
+        return remaining
+
+
 _IMG_MARKDOWN_RE = re.compile(r'!\[[^\]]*\]\((?:/api/image/|https?://)[^)]+\)')
 
 
@@ -1397,8 +1527,10 @@ def _web_search_context(query: str, is_news: bool = False) -> str:
 
 
 @app.get("/v1/gpu-stats")
-async def get_gpu_stats() -> dict:
+async def get_gpu_stats(request: Request) -> dict:
     """Return per-GPU utilisation stats (cached for up to 2 s)."""
+    if os.environ.get("ICE_REQUIRE_AUTH") == "1" and not _resolve_token(request.cookies.get("ice_session")):
+        raise HTTPException(status_code=401, detail="Nicht authentifiziert.")
     now = time.monotonic()
     if _gpu_stats_cache["data"] is not None and now - _gpu_stats_cache["ts"] < _GPU_STATS_TTL:
         return _gpu_stats_cache["data"]  # type: ignore[return-value]
@@ -1416,8 +1548,10 @@ async def chat_completion(
     # Abgelaufene Sessions periodisch bereinigen
     _cleanup_expired_sessions()
 
-    # Resolve authenticated user from session token (preferred) or fallback field.
+    # In integrated mode, never trust the caller-provided user ID.
     authed_user_id = _resolve_token(request.session_token)
+    if os.environ.get("ICE_REQUIRE_AUTH") == "1" and not authed_user_id:
+        return JSONResponse(status_code=401, content={"error": "Nicht authentifiziert."})
     user_id = authed_user_id or request.user or "default"
     last_message = request.messages[-1].content if request.messages else ""
 
@@ -1435,14 +1569,17 @@ async def chat_completion(
             "  Persönliche Informationen werden automatisch gespeichert und später abgerufen.",
         ]
         if is_admin:
-            help_lines += [
-                "",
-                "**Administrator-Befehle:**",
-                "  `lege benutzer an: <Name>` – Neuen Benutzer anlegen",
-                "    Der neue Benutzer kann sich sofort einloggen; beim ersten Login wird ein Passwort gesetzt.",
-                "    Beispiel: `lege benutzer an: Maria Müller`",
-                "  `anreicherung starten` – Gespeicherte Erinnerungen sofort mit Wikipedia-Wissen anreichern",
-            ]
+            help_lines += ["", "**Administrator-Befehle:**"]
+            if os.environ.get("ICE_REQUIRE_AUTH") == "1":
+                help_lines.append("  Benutzer können über die Benutzerverwaltung angelegt werden.")
+            else:
+                help_lines += [
+                    "  `lege benutzer an: <Name>` – Neuen Benutzer anlegen",
+                    "    Beim ersten Login wird ein Passwort gesetzt.",
+                ]
+            help_lines.append(
+                "  `anreicherung starten` – Gespeicherte Erinnerungen sofort mit Wikipedia-Wissen anreichern"
+            )
         else:
             help_lines += [
                 "",
@@ -1461,6 +1598,8 @@ async def chat_completion(
     if _cmd:
         if not authed_user_id or _get_user_role(authed_user_id) != "admin":
             reply = "⛔ Nur Administratoren können Benutzer anlegen."
+        elif os.environ.get("ICE_REQUIRE_AUTH") == "1":
+            reply = "Bitte lege Benutzer über die Benutzerverwaltung an."
         else:
             new_username = _cmd.group(1).strip()
             try:
@@ -1497,7 +1636,7 @@ async def chat_completion(
     # ──────────────────────────────────────────────────────────────────────
 
     # 1. Intent classification (router LLM on P4, Phase 1: log only)
-    router_result = intent_router.classify(last_message) if intent_router else None
+    router_result = await asyncio.to_thread(intent_router.classify, last_message) if intent_router else None
     intent_str = router_result.intent if router_result else "general"
     logger.debug(
         "Router classification: intent=%r confidence=%s (user=%r, message=%r)",
@@ -1509,7 +1648,10 @@ async def chat_completion(
 
     # 2. Memory recall – load known facts and inject into system prompt
     from db.memory import get_pending_ambiguity, load_memories_for_prompt  # noqa: PLC0415
-    memory_section = load_memories_for_prompt(user_id, last_message) if user_id != "default" else ""
+    memory_section = (
+        await asyncio.to_thread(load_memories_for_prompt, user_id, last_message)
+        if user_id != "default" else ""
+    )
     if memory_section:
         mem_lines = memory_section.count("\n") + 1
         logger.debug("Memory section: %d line(s) injected for user %r.", mem_lines, user_id)
@@ -1517,7 +1659,7 @@ async def chat_completion(
         logger.debug("Memory section: empty for user %r.", user_id)
 
     # 2b. Wiki knowledge – vector-search cached Wikipedia chunks for relevant context
-    wiki_section = _wiki_context_for_message(last_message)
+    wiki_section = await asyncio.to_thread(_wiki_context_for_message, last_message)
     if wiki_section:
         logger.debug("Wiki section injected into prompt (%d chars).", len(wiki_section))
     else:
@@ -1609,7 +1751,7 @@ async def chat_completion(
         # so we trust near-miss results rather than discarding relevant chunks.
         if not wiki_section:
             _retry_query = _entity_query or _extract_topic(last_message) or last_message
-            wiki_section = _wiki_context_for_message(_retry_query, min_score=0.40)
+            wiki_section = await asyncio.to_thread(_wiki_context_for_message, _retry_query, min_score=0.40)
             if wiki_section:
                 logger.debug(
                     "Wiki intent: local cache hit for %r (threshold=0.40, %d chars).",
@@ -1897,6 +2039,9 @@ async def chat_completion(
         if weather_section:
             system_additions = f"{system_additions}\n\n{weather_section}"
 
+    default_prompt = os.environ.get("ICE_SYSTEM_PROMPT", "").strip()
+    if default_prompt:
+        system_additions = f"{default_prompt}\n\n{system_additions}"
     messages = list(request.messages)
     if messages and messages[0].role == "system":
         messages[0] = ChatMessage(
@@ -1914,8 +2059,10 @@ async def chat_completion(
 
         async def _sse_gen() -> "AsyncGenerator[str, None]":  # type: ignore[name-defined]
             loop = asyncio.get_running_loop()
-            queue: asyncio.Queue[str | None] = asyncio.Queue(maxsize=256)
+            queue: asyncio.Queue[str | None] = asyncio.Queue()
+            cancelled = threading.Event()
             filt = _StreamThinkingFilter(strip=strip)
+            tool_filter = _ToolCallStreamFilter()
             collected: list[str] = []
 
             # Send an immediate status event so the user sees feedback while the
@@ -1936,21 +2083,24 @@ async def chat_completion(
 
             def _produce() -> None:
                 try:
+                    stream_kwargs = {"thinking": request.thinking} if os.environ.get("ICE_REMOTE_LLM_URL") else {}
                     for raw_sse in llm_manager.chat_completion_stream(
-                        "main", messages, temperature, max_tokens
+                        "main", messages, temperature, max_tokens, **stream_kwargs
                     ):
+                        if cancelled.is_set():
+                            break
                         if raw_sse.strip() == "data: [DONE]":
                             # Flush any chars buffered by the thinking filter BEFORE
                             # forwarding [DONE].  The client breaks on [DONE], so content
                             # sent after it would be silently discarded.
                             remaining = filt.flush()
+                            if user_id != "default":
+                                remaining = tool_filter.feed(remaining) + tool_filter.flush()
                             if remaining:
                                 flush_payload = json.dumps(
                                     {"choices": [{"index": 0, "delta": {"content": remaining}, "finish_reason": None}]}
                                 )
-                                asyncio.run_coroutine_threadsafe(
-                                    queue.put(f"data: {flush_payload}\n\n"), loop
-                                ).result()
+                                loop.call_soon_threadsafe(queue.put_nowait, f"data: {flush_payload}\n\n")
                         else:
                             # Apply thinking filter on the content delta
                             try:
@@ -1961,42 +2111,83 @@ async def chat_completion(
                                     .get("content", "")
                                 )
                                 filtered = filt.feed(raw_content)
+                                if user_id != "default":
+                                    filtered = tool_filter.feed(filtered)
                                 payload["choices"][0]["delta"]["content"] = filtered
                                 raw_sse = f"data: {json.dumps(payload)}\n\n"
                             except Exception:  # noqa: BLE001
                                 pass
-                        asyncio.run_coroutine_threadsafe(queue.put(raw_sse), loop).result()
+                        loop.call_soon_threadsafe(queue.put_nowait, raw_sse)
                 except Exception as exc:  # noqa: BLE001
                     err_payload = json.dumps({"error": str(exc)})
-                    asyncio.run_coroutine_threadsafe(
-                        queue.put(f"data: {err_payload}\n\n"), loop
-                    ).result()
+                    loop.call_soon_threadsafe(queue.put_nowait, f"data: {err_payload}\n\n")
                 finally:
-                    asyncio.run_coroutine_threadsafe(queue.put(None), loop).result()
+                    loop.call_soon_threadsafe(queue.put_nowait, None)
 
             threading.Thread(target=_produce, daemon=True).start()
 
-            while True:
-                item = await queue.get()
-                if item is None:
-                    break
-                # Hold [DONE] — we inject pending images before sending it ourselves
-                if item.strip() == "data: [DONE]":
-                    continue
-                # Collect content for post-stream background tasks
-                if item.startswith("data: "):
-                    try:
-                        d = json.loads(item[6:].strip())
-                        c = d["choices"][0]["delta"].get("content", "")
-                        if c:
-                            collected.append(c)
-                    except Exception:  # noqa: BLE001
-                        pass
-                yield item
+            completed = False
+            try:
+                while True:
+                    item = await queue.get()
+                    if item is None:
+                        break
+                    if item.strip() == "data: [DONE]":
+                        completed = True
+                        continue
+                    if item.startswith("data: "):
+                        try:
+                            d = json.loads(item[6:].strip())
+                            if d.get("error"):
+                                yield item
+                                return
+                            c = d["choices"][0]["delta"].get("content", "")
+                            if c:
+                                collected.append(c)
+                        except (ValueError, KeyError, IndexError, TypeError):
+                            pass
+                    yield item
+            finally:
+                cancelled.set()
+
+            if not completed:
+                yield f"data: {json.dumps({'error': 'Der Modellstream wurde vorzeitig beendet.'})}\n\n"
+                return
+
+            full_text = "".join(collected)
+            tool_results = ""
+            if tool_filter.calls:
+                status = "\n\n🔎 Ich recherchiere …\n\n"
+                yield f"data: {json.dumps({'choices': [{'index': 0, 'delta': {'content': status}, 'finish_reason': None}]})}\n\n"
+                full_text += status
+                tool_results = await asyncio.to_thread(_execute_tool_calls, tool_filter.calls, user_id)
+                enriched_messages = list(messages)
+                markers = " ".join(f"[{name}: {query}]" for name, query in tool_filter.calls)
+                enriched_messages.append(ChatMessage(role="assistant", content=markers))
+                enriched_messages.append(ChatMessage(
+                    role="user",
+                    content=(
+                        f"[Tool-Ergebnisse]\n{tool_results or 'Keine Ergebnisse verfügbar.'}\n\n"
+                        "Bitte beantworte die ursprüngliche Frage anhand dieser Informationen. "
+                        "Falls keine Ergebnisse vorliegen, sage das ausdrücklich."
+                    ),
+                ))
+                try:
+                    follow_up = await asyncio.to_thread(
+                        llm_manager.chat_completion, "main", enriched_messages, temperature, max_tokens
+                    )
+                    follow_up = _TOOL_CALL_RE.sub("", follow_up).strip()
+                    if not follow_up:
+                        raise RuntimeError("Das Modell hat keine Antwort auf die Recherche geliefert.")
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Tool-use re-run failed: %s", exc)
+                    yield f"data: {json.dumps({'error': 'Die Rechercheantwort konnte nicht erzeugt werden.'})}\n\n"
+                    return
+                yield f"data: {json.dumps({'choices': [{'index': 0, 'delta': {'content': follow_up}, 'finish_reason': None}]})}\n\n"
+                full_text += follow_up
 
             # Server-side image injection: append any context images the LLM omitted.
-            full_text = "".join(collected)
-            for _img_md in _extract_pending_images(live_wiki_section or "", wiki_section or ""):
+            for _img_md in _extract_pending_images(live_wiki_section or "", wiki_section or "", tool_results):
                 if _img_md not in full_text:
                     _extra = f"\n\n{_img_md}"
                     _extra_payload = json.dumps({
@@ -2029,7 +2220,7 @@ async def chat_completion(
             yield "data: [DONE]\n\n"
 
             # Fire-and-forget background work after streaming completes
-            if user_id != "default" and user_id != "admin" and last_message.strip():
+            if user_id != "default" and last_message.strip():
                 from db.memory import extract_memories_sync  # noqa: PLC0415
                 _recent_msgs = [m.content for m in request.messages if m.role == "user"][-4:]
                 asyncio.ensure_future(
@@ -2050,11 +2241,13 @@ async def chat_completion(
 
     # ── Non-streaming path ───────────────────────────────────────────────────
     try:
-        assistant_text = llm_manager.chat_completion(
+        completion_kwargs = {"thinking": request.thinking} if os.environ.get("ICE_REMOTE_LLM_URL") else {}
+        assistant_text = await asyncio.to_thread(llm_manager.chat_completion,
             model_name="main",
             messages=messages,
             temperature=request.temperature,
             max_tokens=request.max_tokens,
+            **completion_kwargs,
         )
     except Exception as exc:  # noqa: BLE001
         logger.error("LLM inference error: %s", exc)
@@ -2073,7 +2266,7 @@ async def chat_completion(
     tool_results = ""
     tool_calls = _parse_tool_calls(assistant_text)
     if tool_calls and user_id != "default":
-        tool_results = _execute_tool_calls(tool_calls, user_id)
+        tool_results = await asyncio.to_thread(_execute_tool_calls, tool_calls, user_id)
         if tool_results:
             logger.info("Tool-use: %d call(s) resolved, re-running LLM.", len(tool_calls))
             enriched_messages = list(messages)
@@ -2083,7 +2276,7 @@ async def chat_completion(
                 content=f"[Tool-Ergebnisse]\n{tool_results}\n\nBitte beantworte die ursprüngliche Frage nun mit diesen Informationen.",
             ))
             try:
-                assistant_text = llm_manager.chat_completion(
+                assistant_text = await asyncio.to_thread(llm_manager.chat_completion,
                     model_name="main",
                     messages=enriched_messages,
                     temperature=request.temperature,
@@ -2118,7 +2311,7 @@ async def chat_completion(
     # 4. Async memory extraction (background task, zero user latency)
     # The built-in "admin" account is excluded – it is a shared system account
     # and should not accumulate personal memories.
-    if user_id != "default" and user_id != "admin" and last_message.strip():
+    if user_id != "default" and last_message.strip():
         from db.memory import extract_memories_sync  # noqa: PLC0415
         _recent_user_msgs = [m.content for m in request.messages if m.role == "user"][-4:]
         background_tasks.add_task(
@@ -2202,16 +2395,20 @@ async def delete_relation_memory_entry(memory_id: int, session_token: str | None
 # ---------------------------------------------------------------------------
 
 @app.get("/api/image/{image_id}")
-async def serve_image(image_id: int, thumb: bool = False) -> StreamingResponse:
+async def serve_image(image_id: int, request: Request, thumb: bool = False) -> StreamingResponse:
     """Liefert ein gecachtes Bild anhand seiner ID.
 
     ?thumb=true gibt das WebP-Vorschaubild zurück (falls vorhanden).
     Gibt 404 zurück, wenn das Bild nicht gefunden wurde.
     """
+    if os.environ.get("ICE_REQUIRE_AUTH") == "1" and not _resolve_token(request.cookies.get("ice_session")):
+        raise HTTPException(status_code=401, detail="Nicht authentifiziert.")
     from db.images import get_image  # noqa: PLC0415
 
     record = get_image(image_id)
     if record is None:
+        raise HTTPException(status_code=404, detail="Bild nicht gefunden.")
+    if os.environ.get("ICE_REQUIRE_AUTH") == "1" and record.get("source") != "wikipedia":
         raise HTTPException(status_code=404, detail="Bild nicht gefunden.")
 
     if thumb and record.get("thumb_data"):
@@ -2223,10 +2420,15 @@ async def serve_image(image_id: int, thumb: bool = False) -> StreamingResponse:
             raise HTTPException(status_code=404, detail="Bilddaten nicht verfügbar.")
         media_type = record.get("mime_type", "application/octet-stream")
 
+    if os.environ.get("ICE_REQUIRE_AUTH") == "1" and media_type not in {
+        "image/jpeg", "image/png", "image/gif", "image/webp",
+    }:
+        raise HTTPException(status_code=415, detail="Nicht unterstütztes Bildformat.")
+
     return Response(
         content=bytes(data),
         media_type=media_type,
-        headers={"Cache-Control": "public, max-age=86400"},
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
     )
 
 

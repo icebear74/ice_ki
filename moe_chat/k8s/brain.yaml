@@ -1,0 +1,180 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ice-brain-config
+  namespace: moe-chat
+data:
+  system-prompt: >-
+    Antworte grundsätzlich auf Deutsch, sofern nicht ausdrücklich eine andere
+    Sprache gewünscht wird. Antworte präzise. Prüfe bei komplexen Aufgaben
+    Regeln, Randfälle und mögliche Gegenbeispiele. Nenne vor der Antwort kurz,
+    was du prüfen wirst, und fasse anschließend zusammen, was du geprüft hast.
+    Behaupte nicht, Code ausgeführt oder Fakten extern überprüft zu haben,
+    wenn das nicht geschehen ist. Nenne Unsicherheiten offen.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: moe-chat
+  namespace: moe-chat
+spec:
+  replicas: 1
+  progressDeadlineSeconds: 7800
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: moe-chat
+  template:
+    metadata:
+      labels:
+        app: moe-chat
+      annotations:
+        ice-brain/model-image-id: MODEL_IMAGE_ID_PLACEHOLDER
+        ice-brain/backend-image-id: BACKEND_IMAGE_ID_PLACEHOLDER
+        ice-brain/config-checksum: CONFIG_CHECKSUM_PLACEHOLDER
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: NODE_PLACEHOLDER
+      runtimeClassName: nvidia
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: server
+          image: registry.example.invalid:5000/moe-chat:1.0
+          imagePullPolicy: Always
+          args:
+            - --host
+            - 127.0.0.1
+            - --port
+            - "8080"
+            - --hf-repo
+            - Qwen/Qwen3-30B-A3B-GGUF:Q4_K_M
+            - --alias
+            - qwen3-30b-a3b
+            - --ctx-size
+            - "32768"
+            - --parallel
+            - "1"
+            - --threads
+            - "14"
+            - --batch-size
+            - "256"
+            - --ubatch-size
+            - "128"
+            - --n-gpu-layers
+            - "99"
+            - --n-cpu-moe
+            - "32"
+            - --fit
+            - "off"
+            - --jinja
+            - --reasoning
+            - "on"
+          resources:
+            requests:
+              nvidia.com/gpu: "1"
+              memory: 20Gi
+              cpu: "2"
+              ephemeral-storage: 1Gi
+            limits:
+              nvidia.com/gpu: "1"
+              memory: 40Gi
+              cpu: "28"
+              ephemeral-storage: 3Gi
+          volumeMounts:
+            - name: model-cache
+              mountPath: /data
+        - name: brain
+          image: registry.example.invalid:5000/ice-brain:1.0
+          imagePullPolicy: Always
+          env:
+            - name: ICE_REMOTE_LLM_URL
+              value: http://127.0.0.1:8080
+            - name: ICE_REMOTE_LLM_MODEL
+              value: qwen3-30b-a3b
+            - name: ICE_REQUIRE_AUTH
+              value: "1"
+            - name: ICE_DB_PRECREATED
+              value: "1"
+            - name: ICE_DB_HOST
+              value: "DB_HOST_PLACEHOLDER"
+            - name: ICE_DB_NAME
+              value: ice_brain_moe_v1
+            - name: ICE_DB_USER
+              value: ice_brain_moe_v1
+            - name: ICE_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ice-brain-credentials
+                  key: db-password
+            - name: ICE_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ice-brain-credentials
+                  key: admin-password
+            - name: ICE_SYSTEM_PROMPT
+              valueFrom:
+                configMapKeyRef:
+                  name: ice-brain-config
+                  key: system-prompt
+          ports:
+            - name: brain-http
+              containerPort: 8000
+          startupProbe:
+            httpGet:
+              path: /health
+              port: brain-http
+            periodSeconds: 10
+            failureThreshold: 720
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: brain-http
+            periodSeconds: 10
+            timeoutSeconds: 8
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: brain-http
+            periodSeconds: 30
+            timeoutSeconds: 8
+            failureThreshold: 5
+          resources:
+            requests:
+              memory: 2Gi
+              cpu: "1"
+            limits:
+              memory: 8Gi
+              cpu: "8"
+          volumeMounts:
+            - name: embedding-cache
+              mountPath: /data
+      volumes:
+        - name: model-cache
+          hostPath:
+            path: /mnt/data/moe-chat
+            type: Directory
+        - name: embedding-cache
+          hostPath:
+            path: /mnt/data/ice-brain
+            type: Directory
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: moe-chat
+  namespace: moe-chat
+spec:
+  type: NodePort
+  externalTrafficPolicy: Local
+  selector:
+    app: moe-chat
+  ports:
+    - name: http
+      port: 8080
+      targetPort: brain-http
+      nodePort: 30862

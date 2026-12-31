@@ -396,9 +396,8 @@
     }
     .bot .bubble th { background: rgba(255,255,255,0.06); }
   </style>
-  <!-- Markdown parser + HTML sanitizer (loaded from CDN) -->
-  <script src="https://cdn.jsdelivr.net/npm/marked@12/marked.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
+  <script src="/vendor/marked.min.js"></script>
+  <script src="/vendor/purify.min.js"></script>
 </head>
 <body>
 
@@ -412,7 +411,7 @@
       <input id="login-username" type="text" autocomplete="username" spellcheck="false" placeholder="z. B. admin" />
     </div>
     <div>
-      <label for="login-password">Passwort <span id="login-pw-hint" style="font-size:0.75rem;">(leer lassen beim Erst-Login)</span></label>
+      <label for="login-password">Passwort</label>
       <input id="login-password" type="password" autocomplete="current-password" placeholder="Passwort" />
     </div>
     <div id="overlay-error"></div>
@@ -438,12 +437,35 @@
   </div>
 </div>
 
+<dialog id="password-dialog" style="margin:auto;border:0;background:transparent;color:inherit;">
+  <form class="card" id="password-form">
+    <h2>Passwort ändern</h2>
+    <div>
+      <label for="current-password">Aktuelles Passwort</label>
+      <input id="current-password" type="password" autocomplete="current-password" required />
+    </div>
+    <div>
+      <label for="changed-password">Neues Passwort (mindestens 12 Zeichen)</label>
+      <input id="changed-password" type="password" autocomplete="new-password" minlength="12" maxlength="256" required />
+    </div>
+    <div>
+      <label for="confirm-password">Neues Passwort wiederholen</label>
+      <input id="confirm-password" type="password" autocomplete="new-password" minlength="12" maxlength="256" required />
+    </div>
+    <div id="change-password-error" style="color:#f87171;"></div>
+    <button type="submit">Passwort speichern</button>
+    <button type="button" id="cancel-password">Abbrechen</button>
+  </form>
+</dialog>
+
 <header>
   <h1>🧊 ice_brain</h1>
   <div id="user-info">
     <span id="user-label">–</span>
     <button id="think-toggle" title="Denk-Blöcke (<think>) ein-/ausblenden">💭 Denken</button>
     <button id="gpu-toggle" title="GPU-Auslastung anzeigen">⚡ GPU</button>
+    <button id="create-user-btn" class="hidden">Benutzer anlegen</button>
+    <button id="change-password-btn">Passwort ändern</button>
     <button id="logout-btn">Abmelden</button>
   </div>
   <span id="model-status">Verbindet…</span>
@@ -485,18 +507,21 @@
   const statusEl     = document.getElementById('model-status');
   const userLabel    = document.getElementById('user-label');
   const logoutBtn    = document.getElementById('logout-btn');
+  const createUserBtn = document.getElementById('create-user-btn');
   const thinkToggle  = document.getElementById('think-toggle');
   const gpuToggle    = document.getElementById('gpu-toggle');
   const gpuPanel     = document.getElementById('gpu-panel');
 
   /* ── Think-block toggle ── */
-  let showThinking = false;
+  let showThinking = localStorage.getItem('ice_thinking') !== 'off';
+  thinkToggle.classList.toggle('active', showThinking);
   thinkToggle.addEventListener('click', () => {
     showThinking = !showThinking;
+    localStorage.setItem('ice_thinking', showThinking ? 'on' : 'off');
     thinkToggle.classList.toggle('active', showThinking);
     thinkToggle.title = showThinking
-      ? 'Denk-Blöcke werden angezeigt – klicken zum Ausblenden'
-      : 'Denk-Blöcke (<think>) ein-/ausblenden';
+      ? 'Thinking ist an'
+      : 'Thinking ist aus';
   });
 
   /* ── GPU panel toggle ── */
@@ -572,6 +597,7 @@
     localStorage.setItem('ice_session', JSON.stringify(s));
     overlay.classList.add('hidden');
     userLabel.textContent = s.username + (s.role === 'admin' ? ' ★' : '');
+    createUserBtn.classList.toggle('hidden', s.role !== 'admin');
   }
 
   /* ── Init: check saved session ── */
@@ -642,7 +668,72 @@
   });
 
   /* ── Logout ── */
+  createUserBtn.addEventListener('click', async () => {
+    const username = prompt('Benutzername (Buchstaben, Zahlen, . _ -):');
+    if (!username) return;
+    try {
+      const res = await fetch('/auth/create-user', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, session_token: session.token }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Benutzer konnte nicht angelegt werden');
+      alert(`Benutzer: ${data.username}\nEinmalig angezeigtes Passwort: ${data.password}`);
+    } catch (e) {
+      alert(`Fehler: ${e.message}`);
+    }
+  });
+
+  const passwordDialog = document.getElementById('password-dialog');
+  const passwordForm = document.getElementById('password-form');
+  const passwordError = document.getElementById('change-password-error');
+  document.getElementById('change-password-btn').addEventListener('click', () => {
+    passwordForm.reset();
+    passwordError.textContent = '';
+    passwordDialog.showModal();
+  });
+  document.getElementById('cancel-password').addEventListener('click', () => {
+    passwordForm.reset();
+    passwordDialog.close();
+  });
+  passwordForm.addEventListener('submit', async e => {
+    e.preventDefault();
+    const currentPassword = document.getElementById('current-password').value;
+    const newPassword = document.getElementById('changed-password').value;
+    if (newPassword !== document.getElementById('confirm-password').value) {
+      passwordError.textContent = 'Die neuen Passwörter stimmen nicht überein.';
+      return;
+    }
+    try {
+      const res = await fetch('/auth/change-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          session_token: session.token,
+          current_password: currentPassword,
+          new_password: newPassword,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || data.detail?.[0]?.msg || 'Passwortänderung fehlgeschlagen');
+      passwordForm.reset();
+      passwordDialog.close();
+      logoutBtn.click();
+      alert('Passwort geändert. Bitte erneut anmelden.');
+    } catch (e) {
+      passwordError.textContent = `Fehler: ${e.message}`;
+    }
+  });
+
   logoutBtn.addEventListener('click', () => {
+    if (session?.token) {
+      fetch('/auth/logout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: session.username, session_token: session.token }),
+      }).catch(() => {});
+    }
     localStorage.removeItem('ice_session');
     session = null;
     history.length = 0;
@@ -765,11 +856,12 @@
           model: 'main',
           messages: history.slice(-20),
           temperature: 0.7,
-          max_tokens: 4096,
+          max_tokens: 8192,
           stream: true,
           user: session.user_id,
           session_token: session.token,
           strip_thinking: !showThinking,
+          thinking: showThinking,
           timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         }),
       });
@@ -779,8 +871,10 @@
       if (res.status === 401) {
         localStorage.removeItem('ice_session');
         session = null;
-        appendMessage('bot', '⚠ Sitzung abgelaufen. Bitte erneut anmelden.');
+        history.length = 0;
+        chat.innerHTML = '';
         showLogin();
+        loginErr.textContent = 'Sitzung abgelaufen. Bitte erneut anmelden.';
         return;
       }
 
@@ -798,6 +892,8 @@
         const reader  = res.body.getReader();
         const decoder = new TextDecoder();
         let sseBuffer = '';
+        let completed = false;
+        let truncated = false;
 
         outer: while (true) {
           const { done, value } = await reader.read();
@@ -810,12 +906,37 @@
           for (const line of lines) {
             if (!line.startsWith('data: ')) continue;
             const data = line.slice(6).trim();
-            if (data === '[DONE]') break outer;
+            if (data === '[DONE]') { completed = true; break outer; }
 
             let chunk;
             try { chunk = JSON.parse(data); } catch { continue; }
+            if (chunk.error) throw new Error(chunk.error);
+            if (chunk?.choices?.[0]?.finish_reason === 'length') truncated = true;
 
             const content = chunk?.choices?.[0]?.delta?.content ?? '';
+            const reasoning = chunk?.choices?.[0]?.delta?.reasoning_content ?? '';
+            if (reasoning && showThinking) {
+              if (!botBubble) {
+                botWrap = document.createElement('div');
+                botWrap.className = 'msg-wrap bot';
+                botBubble = document.createElement('div');
+                botBubble.className = 'bubble';
+                botWrap.appendChild(botBubble);
+                chat.appendChild(botWrap);
+              }
+              let thought = botWrap.querySelector('details');
+              if (!thought) {
+                thought = document.createElement('details');
+                thought.open = true;
+                const summary = document.createElement('summary');
+                summary.textContent = 'Denkprozess';
+                const body = document.createElement('pre');
+                body.style.whiteSpace = 'pre-wrap';
+                thought.append(summary, body);
+                botWrap.insertBefore(thought, botBubble);
+              }
+              thought.querySelector('pre').textContent += reasoning;
+            }
             if (content) {
               fullText += content;
               if (!botBubble) {
@@ -837,6 +958,9 @@
             }
           }
         }
+
+        if (!completed) throw new Error('Die Antwort wurde vorzeitig unterbrochen.');
+        if (truncated) appendMessage('bot', '⚠ Die Antwort wurde am Ausgabelimit abgeschnitten.');
 
         if (!botBubble) {
           appendMessage('bot', '(keine Antwort)');

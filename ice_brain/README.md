@@ -2,6 +2,12 @@
 
 Lokaler AI-Assistent mit RAG, Memory, Wikipedia-Cache und Multi-Modell-Routing.
 
+**Ein-GPU-Version mit MoE und neuer separater MariaDB:** Siehe
+[`moe_chat/README.md`](../moe_chat/README.md#integrierte-version-starten) und
+`moe_chat/deploy-brain.sh`. Die nachfolgende Beschreibung dokumentiert die
+ältere Zwei-GPU-Einzelinstallation und ist nicht die Konfiguration dieser
+integrierten Version.
+
 ## Architektur
 
 ```
