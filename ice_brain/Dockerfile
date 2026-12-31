@@ -8,6 +8,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     HF_HOME=/data/huggingface ICE_BRAIN_LOG_DIR=/tmp/ice-brain
 COPY requirements.runtime.txt /app/requirements.runtime.txt
 RUN pip install --no-cache-dir -r /app/requirements.runtime.txt \
+    && python -c "from transformers import PreTrainedTokenizerBase; t = PreTrainedTokenizerBase(chat_template='{{ messages[0][\"content\"] }}'); assert t.apply_chat_template([{'role': 'user', 'content': 'ok'}], tokenize=False) == 'ok'" \
     && mkdir -p /tmp/ice-brain /data/huggingface \
     && chown -R 10001:10001 /tmp/ice-brain /data
 RUN useradd --system --uid 10001 --home-dir /tmp/ice-brain --no-create-home --shell /usr/sbin/nologin ice-brain
