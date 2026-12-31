@@ -124,6 +124,15 @@ Erinnerungen, verknüpfte Quellen und die letzten fünf Aufträge mit Status.
 
 ### Erinnerungen erneut analysieren
 
+`Analysiere komplett neu um das Gedächtnis neu aufzubauen` wertet alle
+gespeicherten Nutzernachrichten aus, nicht nur einen begrenzten Zeitraum.
+Dabei werden ausschließlich belegte neue persönliche Fakten vorgeschlagen;
+der vorhandene Speicher wird weder gelöscht noch verändert. Vorschläge lassen
+sich anschließend einzeln prüfen und übernehmen. `mit Hauptmodell` wählt das
+Hauptmodell statt des kleinen Modells. Ergänze `mit Fortschritt`, um beim
+Abfragen mit `Analyse Status <ID>` die bereits verarbeiteten Nachrichten zu
+sehen. Das zeigt Statuszahlen und Prüfergebnisse, nicht den internen Denktext.
+
 `analysiere die letzten 2 Tage neu` startet standardmäßig eine Neuanalyse mit
 dem kleinen GPU-Modell. Mit `analysiere die letzten 2 Tage neu mit Hauptmodell` lässt
 sich stattdessen ausdrücklich das Hauptmodell verwenden (auch `mit Hauptmodell
@@ -294,6 +303,13 @@ OpenAI-kompatible API unter `/v1/chat/completions` verfügbar, Modellname
 `qwen3-30b-a3b`. Modellparameter stehen unter `args` in `k8s/deploy.yaml`;
 danach `deploy.sh` erneut ausführen.
 
+Die **authentifizierte ice_brain-Chat-API** kann dieselben persönlichen
+Erinnerungen verwenden wie der Chat und extrahiert ausdrücklich genannte
+Fakten im Hintergrund. Dazu `/v1/chat/completions` mit einem gültigen
+`session_token` aus `/auth/login` aufrufen. Das gilt nicht für direkte Anfragen
+an den darunterliegenden llama.cpp-Modellserver: Dieser kennt ice_brains
+Erinnerungsspeicher nicht.
+
 Mit **Thinking: An/Aus** unter dem Eingabefeld lässt sich der Denkmodus für
 die nächste Antwort umschalten. Standardmäßig ist er an. Die Einstellung gilt
 für den jeweiligen Chat; bei einem neuen Chat wird die gespeicherte
@@ -310,7 +326,8 @@ bei direkter Änderung der ConfigMap ist danach ein
 Die Vorgabe wird beim ersten Besuch eines Browsers in dessen Einstellungen
 übernommen und ist dort bearbeitbar. Bereits gespeicherte Einstellungen werden
 nicht überschrieben: In diesem Fall den Text unter **Settings → System message**
-einfügen oder die Einstellungen auf den Serverstandard zurücksetzen (dabei
+nach einem Deployment der Sprachänderung einmal aktualisieren oder die
+Einstellungen auf den Serverstandard zurücksetzen (dabei
 werden auch andere Einstellungen zurückgesetzt). Neue Chats übernehmen die
 Vorgabe; bestehende Chats behalten ihre eigene Systemnachricht. Direkte API-
 Clients müssen ihre Systemnachricht selbst senden. Die Vorgabe garantiert

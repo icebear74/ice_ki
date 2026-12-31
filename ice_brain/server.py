@@ -1648,14 +1648,43 @@ async def chat_completion(
         r"|neu(?:\s+mit\s+(?:dem\s+)?(hauptmodell|cpu(?:-modell)?))?)\s*[.!]?\s*",
         last_message, re.IGNORECASE,
     )
+    rebuild_request = re.fullmatch(
+        r"\s*(?:analysier(?:e)?\s+komplett\s+neu"
+        r"(?:\s*,?\s*um\s+das\s+gedächtnis\s+neu\s+aufzubauen)?"
+        r"|gedächtnis\s+komplett\s+neu\s+aufbauen)"
+        r"(?:\s+mit\s+(?:dem\s+)?(hauptmodell|cpu(?:-modell)?))?"
+        r"(?:\s+(?:und\s+)?(mit|ohne)\s+(?:sichtbarem\s+)?fortschritt)?"
+        r"\s*[.!?]?\s*",
+        last_message,
+        re.IGNORECASE,
+    )
     review_status = re.fullmatch(r"\s*analyse\s+status(?:\s+(\d+))?\s*[.!?]?\s*", last_message, re.IGNORECASE)
     review_apply = re.fullmatch(r"\s*analyse\s+anwenden\s+(\d+)(?:\s+(\d+))?\s*[.!]?\s*", last_message, re.IGNORECASE)
-    if review_request or review_status or review_apply:
+    if review_request or rebuild_request or review_status or review_apply:
         if not authed_user_id:
             return JSONResponse(status_code=401, content={"error": "Für die Neuanalyse ist eine Anmeldung erforderlich."})
-        from db.review import apply_review, create_review, get_review  # noqa: PLC0415
+        from db.review import apply_review, create_memory_rebuild, create_review, get_review  # noqa: PLC0415
         try:
-            if review_request:
+            if rebuild_request:
+                requested_model = (rebuild_request.group(1) or "cpu").lower()
+                model_name = "main" if requested_model == "hauptmodell" else "cpu"
+                show_progress = rebuild_request.group(2) == "mit"
+                if model_name == "cpu" and not os.environ.get("ICE_CPU_MODEL", "").strip():
+                    return JSONResponse(status_code=503, content={"error": "Das kleine Neuanalysemodell ist nicht konfiguriert. Alternativ: 'analysiere komplett neu mit Hauptmodell'."})
+                selected_manager = llm_manager if model_name == "main" else background_llm_manager
+                if not selected_manager.is_ready("main"):
+                    return JSONResponse(status_code=503, content={"error": "Das ausgewählte Modell ist momentan nicht verfügbar."})
+                review_id = await asyncio.to_thread(
+                    create_memory_rebuild, authed_user_id, model_name, show_progress,
+                )
+                reply = (
+                    f"Gedächtnis-Neuaufbau #{review_id} ist vorgemerkt. Alle gespeicherten Nutzernachrichten "
+                    f"werden mit {'dem Hauptmodell' if model_name == 'main' else 'dem kleinen Modell'} ausgewertet. "
+                    "Es werden nur neue, belegte persönliche Fakten vorgeschlagen; bestehende Erinnerungen bleiben unverändert. "
+                    f"Mit `Analyse Status {review_id}` kannst du die Vorschläge"
+                    f"{' und den Fortschritt sehen' if show_progress else ' prüfen'}."
+                )
+            elif review_request:
                 token = review_request.group(1).lower()
                 words = {"ein": 1, "einen": 1, "zwei": 2, "drei": 3, "vier": 4, "fünf": 5, "sieben": 7}
                 days = int(token) if token.isdigit() else words[token]
@@ -1686,19 +1715,32 @@ async def chat_completion(
                 if review is None:
                     reply = "Keine passende Neuanalyse gefunden."
                 else:
-                    review_id, days, status, checked, error, model_name, version, proposals = review
+                    (review_id, days, status, checked, error, model_name, version,
+                     review_type, show_progress, total_count, proposals) = review
                     labels = {"queued": "wartet", "running": "läuft", "completed": "fertig", "applied": "angewendet", "failed": "fehlgeschlagen"}
                     device = os.environ.get("ICE_BACKGROUND_DEVICE", "cpu")
                     model_label = "Hauptmodell" if model_name == "main" else (
                         "Kleines GPU-Modell" if device.startswith("cuda") else "Kleines CPU-Modell"
                     )
-                    reply = f"**Analyse #{review_id}:** {labels.get(status, status)}, Zeitraum {days} Tage, Modell: {model_label}, {checked} Erinnerungen geprüft."
+                    if review_type == "rebuild":
+                        reply = f"**Gedächtnis-Neuaufbau #{review_id}:** {labels.get(status, status)}, gesamte gespeicherte Gesprächshistorie, Modell: {model_label}."
+                        if status == "completed":
+                            reply += f" {checked} Nachrichten ausgewertet."
+                        elif show_progress and total_count:
+                            reply += f" Fortschritt: {checked} von {total_count} Nachrichten."
+                    else:
+                        reply = f"**Analyse #{review_id}:** {labels.get(status, status)}, Zeitraum {days} Tage, Modell: {model_label}, {checked} Erinnerungen geprüft."
                     if error:
                         reply += f"\n{'Hinweis' if status == 'completed' else 'Fehler'}: {error}"
                     if status == "completed":
-                        if version != 2:
+                        if version not in {2, 3}:
                             reply += "\nDiese alte Vorschau ist nicht mehr anwendbar. Bitte erneut analysieren."
-                        if not proposals:
+                        if not proposals and review_type == "rebuild":
+                            reply += (
+                                "\nEs wurden keine neuen persönlichen Fakten vorgeschlagen. Der bestehende Speicher blieb unverändert. "
+                                "Das ist keine Garantie, dass alle gespeicherten Fakten korrekt oder vollständig sind."
+                            )
+                        elif not proposals:
                             reply += (
                                 "\nKeine gültigen Änderungen vorgeschlagen. Das bestätigt nicht, dass alle Erinnerungen korrekt sind. "
                                 "Fehlende Belege oder Modellfehler können eine Bereinigung verhindern. "
@@ -1724,7 +1766,7 @@ async def chat_completion(
                                     reply += f"\nKategorie: {category}; {temporal}{duration}"
                                 label = "Artikel" if action == "unlink" else "Beleg"
                                 reply += f"\nGrund: {reason}\n{label}: „{evidence}“"
-                            if version == 2:
+                            if version in {2, 3}:
                                 reply += (
                                     f"\n\nPrüfe jeden Vorschlag und Beleg einzeln. Mit `Analyse anwenden {review_id} <Vorschlag-ID>` "
                                     "bestätigst du nur diesen Vorschlag. Löschhinweise können nur unter „Erinnerungen / Wiki“ manuell umgesetzt werden. "
@@ -1805,7 +1847,9 @@ async def chat_completion(
             "  `informiere dich umfassend über <Thema>` – größere Recherche starten",
             "  `Statistik` – eigene Erinnerungen und Rechercheaufträge anzeigen",
             "  `analysiere die letzten 2 Tage neu` – Analyse mit kleinem GPU-Modell; für das Hauptmodell `neu mit Hauptmodell`",
-            "  `Analyse Status` – Vorschläge anzeigen; `Analyse anwenden <Analyse-ID> <Vorschlag-ID>` – einzeln bestätigen",
+            "  `Analysiere komplett neu um das Gedächtnis neu aufzubauen` – gesamte gespeicherte Historie prüfen; "
+            "`… mit Fortschritt` zeigt verarbeitete Nachrichten; "
+            "`Analyse Status` – Vorschläge anzeigen; `Analyse anwenden <Analyse-ID> <Vorschlag-ID>` – einzeln bestätigen",
         ]
         if is_admin:
             help_lines += ["", "**Administrator-Befehle:**"]

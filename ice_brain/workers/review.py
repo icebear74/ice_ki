@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 MAX_MEMORIES = 80
 MAX_MESSAGES = 100
 MAX_TEXT = 12000
+MAX_REBUILD_BATCH_MESSAGES = 20
 MAX_LINKS = 100
 _CATEGORIES = {
     "personal", "preference", "hobby", "relationship", "experience",
@@ -171,7 +172,7 @@ def _claim(available_models: tuple[str, ...]):
         cursor = conn.cursor()
         placeholders = ", ".join(["%s"] * len(available_models))
         cursor.execute(
-            "SELECT id, user_id, cutoff, end_at, model_name FROM review_jobs "
+            "SELECT id, user_id, cutoff, end_at, model_name, review_type, show_progress FROM review_jobs "
             f"WHERE status = 'queued' AND model_name IN ({placeholders}) "
             "ORDER BY id LIMIT 1 FOR UPDATE",
             available_models,
@@ -222,23 +223,73 @@ def _load_inputs(user_id: str, cutoff, end_at):
     return messages, memories, links
 
 
-def _proposals(manager, messages: list[str], memories: list[tuple], links: list[tuple] = (), warnings: list[str] | None = None) -> list[tuple]:
+def _load_rebuild_inputs(user_id: str, end_at):
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT content FROM conversation_log WHERE user_id = %s AND role = 'user' "
+            "AND created_at <= %s ORDER BY created_at, id",
+            (user_id, end_at),
+        )
+        messages = [row[0] for row in cursor.fetchall()]
+        cursor.execute(
+            "SELECT 'user_memory', id, content, updated_at, category, temporal, expires_at FROM user_memory "
+            "WHERE user_id = %s AND is_core = FALSE AND category != 'timezone' AND created_at <= %s "
+            "UNION ALL SELECT 'relation_memory', rm.id, rm.content, rm.updated_at, rm.category, rm.temporal, rm.expires_at "
+            "FROM relation_memory rm JOIN relations r ON r.id = rm.relation_id "
+            "WHERE r.user_id = %s AND rm.created_at <= %s ORDER BY 1, 2",
+            (user_id, end_at, user_id, end_at),
+        )
+        memories = cursor.fetchall()
+        cursor.close()
+    if not messages:
+        raise ValueError("Keine gespeicherten Nutzernachrichten für den Gedächtnis-Neuaufbau gefunden.")
+    return messages, memories
+
+
+def _rebuild_batches(messages: list[str]):
+    batch = []
+    length = 0
+    for message in messages:
+        if len(message) > MAX_TEXT:
+            raise ValueError("Eine gespeicherte Nachricht ist zu lang für die sichere Analyse.")
+        if batch and (
+            len(batch) >= MAX_REBUILD_BATCH_MESSAGES
+            or length + len(message) > MAX_TEXT
+        ):
+            yield batch
+            batch, length = [], 0
+        batch.append(message)
+        length += len(message)
+    if batch:
+        yield batch
+
+
+def _proposals(
+    manager,
+    messages: list[str],
+    memories: list[tuple],
+    links: list[tuple] = (),
+    warnings: list[str] | None = None,
+    extract_only: bool = False,
+) -> list[tuple]:
     if not messages:
         raise ValueError("Keine gespeicherten Nutzernachrichten im gewählten Zeitraum gefunden.")
     context = json.dumps(messages, ensure_ascii=False)
     if len(context) > MAX_TEXT * 2:
         raise ValueError("Die Gesprächsdaten sind für einen Durchlauf zu lang.")
+    existing_rows = memories[:MAX_MEMORIES] if extract_only else memories
     existing = json.dumps([
         {
             "content": row[2], "category": row[4], "temporal": row[5],
             "expires_at": str(row[6]) if len(row) > 6 and row[6] else None,
         }
-        for row in memories
+        for row in existing_rows
     ], ensure_ascii=False)
     if len(existing) > MAX_TEXT:
         raise ValueError("Die Erinnerungen sind für einen Durchlauf zu lang.")
     output = []
-    for row in memories:
+    for row in (() if extract_only else memories):
         source, memory_id, content, updated_at, category, temporal = row[:6]
         expires_at = row[6] if len(row) > 6 else None
         result = _validated_response(
@@ -361,7 +412,7 @@ def _proposals(manager, messages: list[str], memories: list[tuple], links: list[
             warnings.pop()
 
     changed = {(row[0], row[2]) for row in output}
-    for source, memory_id, content, updated_at, cache_id, title, summary in links:
+    for source, memory_id, content, updated_at, cache_id, title, summary in (() if extract_only else links):
         parent_source = "user_memory" if source == "memory_knowledge_link" else "relation_memory"
         if (parent_source, memory_id) in changed:
             continue
@@ -478,12 +529,58 @@ def run_next_review(manager, main_manager=None) -> bool:
     job = _claim(tuple(available_models))
     if not job:
         return False
-    job_id, user_id, cutoff, end_at, model_name = job
+    job_id, user_id, cutoff, end_at, model_name, review_type, show_progress = job
     selected_manager = main_manager if model_name == "main" else manager
     try:
-        messages, memories, links = _load_inputs(user_id, cutoff, end_at)
         warnings = []
-        candidates = _proposals(selected_manager, messages, memories, links, warnings)
+        if review_type == "rebuild":
+            messages, memories = _load_rebuild_inputs(user_id, end_at)
+            candidates = []
+            known_candidates = []
+            existing_user_memories = [row for row in memories if row[0] == "user_memory"]
+            if show_progress:
+                with get_connection() as conn:
+                    cursor = conn.cursor()
+                    cursor.execute(
+                        "UPDATE review_jobs SET total_count = %s, checked_count = 0 WHERE id = %s",
+                        (len(messages), job_id),
+                    )
+                    conn.commit()
+                    cursor.close()
+            processed = 0
+            for batch in _rebuild_batches(messages):
+                proposed = _proposals(
+                    selected_manager, batch, existing_user_memories,
+                    warnings=warnings, extract_only=True,
+                )
+                for candidate in proposed:
+                    known_memory_rows = existing_user_memories + [
+                        ("user_memory", None, item[5], None, item[6], item[10])
+                        for item in known_candidates
+                    ]
+                    if _matches_existing_fact(
+                        candidate[5], candidate[6], known_memory_rows, known_candidates,
+                    ):
+                        continue
+                    candidates.append(candidate)
+                    known_candidates.append(candidate)
+                processed += len(batch)
+                if show_progress:
+                    with get_connection() as conn:
+                        cursor = conn.cursor()
+                        cursor.execute(
+                            "UPDATE review_jobs SET checked_count = %s WHERE id = %s",
+                            (processed, job_id),
+                        )
+                        conn.commit()
+                        cursor.close()
+            checked_count = len(messages)
+            review_version = 3
+        else:
+            messages, memories, links = _load_inputs(user_id, cutoff, end_at)
+            candidates = _proposals(selected_manager, messages, memories, links, warnings)
+            checked_count = len(memories)
+            review_version = 2
         with get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("DELETE FROM review_candidates WHERE job_id = %s", (job_id,))
@@ -496,8 +593,8 @@ def run_next_review(manager, main_manager=None) -> bool:
                     (job_id, *candidate),
                 )
             cursor.execute(
-                "UPDATE review_jobs SET status = 'completed', review_version = 2, checked_count = %s, error = %s WHERE id = %s",
-                (len(memories), "\n".join(warnings)[:500] if warnings else None, job_id),
+                "UPDATE review_jobs SET status = 'completed', review_version = %s, checked_count = %s, error = %s WHERE id = %s",
+                (review_version, checked_count, "\n".join(warnings)[:500] if warnings else None, job_id),
             )
             conn.commit()
             cursor.close()

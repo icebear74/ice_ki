@@ -75,6 +75,7 @@ if [ "$1" = apply ]; then cp "$3" "$APPLIED"; fi
         ui_config = json.loads(config_document.split("  ui-config.json: |\n", 1)[1])
         self.assertIn("systemMessage", ui_config)
         self.assertIn("Deutsch", ui_config["systemMessage"])
+        self.assertIn("Denktext angezeigt wird", ui_config["systemMessage"])
         checksum = hashlib.sha256((APP / "k8s/deploy.yaml").read_bytes()).hexdigest()
         self.assertIn(f"moe-chat/config-checksum: {checksum}", manifest)
         self.assertIn("moe-chat/image-id: sha256:", manifest)

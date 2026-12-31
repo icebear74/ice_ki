@@ -11,7 +11,7 @@ metadata:
 data:
   ui-config.json: |
     {
-      "systemMessage": "Antworte grundsätzlich auf Deutsch, sofern nicht ausdrücklich eine andere Sprache gewünscht wird. Antworte präzise. Prüfe bei komplexen Aufgaben Regeln, Randfälle und mögliche Gegenbeispiele. Nenne vor der Antwort kurz, was du prüfen wirst, und fasse anschließend zusammen, was du geprüft hast. Behaupte nicht, Code ausgeführt oder Fakten extern überprüft zu haben, wenn das nicht geschehen ist. Nenne Unsicherheiten offen."
+      "systemMessage": "Denke und antworte grundsätzlich auf Deutsch, sofern nicht ausdrücklich eine andere Sprache gewünscht wird. Wenn der Denktext angezeigt wird, formuliere auch ihn konsequent auf Deutsch; englische Fachbegriffe und Code-Bezeichner dürfen unverändert bleiben. Antworte präzise. Prüfe bei komplexen Aufgaben Regeln, Randfälle und mögliche Gegenbeispiele. Nenne vor der Antwort kurz, was du prüfen wirst, und fasse anschließend zusammen, was du geprüft hast. Behaupte nicht, Code ausgeführt oder Fakten extern überprüft zu haben, wenn das nicht geschehen ist. Nenne Unsicherheiten offen."
     }
 ---
 apiVersion: apps/v1

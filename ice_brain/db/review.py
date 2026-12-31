@@ -21,11 +21,28 @@ def create_review(user_id: str, days: int, model_name: str = "cpu") -> int:
     return result
 
 
+def create_memory_rebuild(user_id: str, model_name: str = "cpu", show_progress: bool = False) -> int:
+    if model_name not in {"cpu", "main"}:
+        raise ValueError("Unbekanntes Modell für den Gedächtnis-Neuaufbau.")
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT INTO review_jobs (user_id, days, model_name, review_type, show_progress, cutoff, end_at) "
+            "VALUES (%s, 0, %s, 'rebuild', %s, '1970-01-01 00:00:00', NOW())",
+            (user_id, model_name, show_progress),
+        )
+        result = cursor.lastrowid
+        conn.commit()
+        cursor.close()
+    return result
+
+
 def get_review(user_id: str, job_id: int | None = None) -> tuple | None:
     with get_connection() as conn:
         cursor = conn.cursor()
         query = (
-            "SELECT id, days, status, checked_count, error, model_name, review_version FROM review_jobs "
+            "SELECT id, days, status, checked_count, error, model_name, review_version, review_type, "
+            "show_progress, total_count FROM review_jobs "
             "WHERE user_id = %s "
         )
         params = (user_id,)
@@ -70,7 +87,7 @@ def apply_review(user_id: str, job_id: int, candidate_id: int | None = None) -> 
             row = cursor.fetchone()
             if not row or row[0] != "completed":
                 raise ValueError("Die abgeschlossene Vorschau wurde nicht gefunden oder bereits angewendet.")
-            if row[1] != 2:
+            if row[1] not in {2, 3}:
                 raise ValueError("Diese alte Vorschau ist nicht mehr anwendbar. Bitte erneut analysieren.")
             cursor.execute(
                 "SELECT action, source, memory_id, cache_id, content, memory_updated_at, proposed_content, "
@@ -121,11 +138,8 @@ def apply_review(user_id: str, job_id: int, candidate_id: int | None = None) -> 
                     ):
                         raise ValueError("Die Vorschau enthält einen ungültigen neuen Fakt.")
                     if source == "user_memory":
-                        cursor.execute(
-                            "SELECT id FROM user_memory WHERE user_id = %s AND BINARY content = BINARY %s LIMIT 1",
-                            (user_id, proposed),
-                        )
-                        if cursor.fetchone():
+                        from db.memory import _find_similar
+                        if _find_similar(cursor, user_id, category, proposed) is not None:
                             raise ValueError("Ein vorgeschlagener neuer Fakt existiert bereits. Bitte erneut analysieren.")
                     elif not relation_name or len(relation_name) > 128 or relation_type not in relation_types:
                         raise ValueError("Die Vorschau enthält eine ungültige Beziehung.")

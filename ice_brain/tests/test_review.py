@@ -9,6 +9,13 @@ from workers import review
 
 
 class ReviewTests(unittest.TestCase):
+    def test_rebuild_batches_cover_history_without_exceeding_prompt_limit(self):
+        messages = ["a" * 5000, "b" * 5000, "c" * 5000, "d"] + ["short"] * 41
+        batches = list(review._rebuild_batches(messages))
+        self.assertEqual([message for batch in batches for message in batch], messages)
+        self.assertTrue(all(sum(map(len, batch)) <= review.MAX_TEXT for batch in batches))
+        self.assertTrue(all(len(batch) <= review.MAX_REBUILD_BATCH_MESSAGES for batch in batches))
+
     def test_contextual_correction_is_resolved_only_with_clear_adjacent_person(self):
         messages = [
             "Anna Beispiel hat sogar 3 Brüder und ist 40 Jahre alt.",

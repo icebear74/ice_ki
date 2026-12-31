@@ -551,6 +551,98 @@ class DatabaseIntegrationTests(unittest.TestCase):
         job = get_review("main-reviewer", job_id)
         self.assertEqual((job[2], job[5]), ("completed", "main"))
 
+    def test_full_memory_rebuild_reads_all_history_and_only_stages_new_facts(self):
+        from db.connection import get_connection
+        from db.review import apply_review, get_review
+        from db.users import create_user
+        from workers.review import run_next_review
+
+        user_id = create_user("rebuild-reviewer")
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO conversation_log (user_id, role, content) VALUES "
+                "(%s, 'user', 'Ich nutze einen ESP32 mit PSRAM.'), "
+                "(%s, 'assistant', 'Notiert.'), "
+                "(%s, 'user', 'Ich wohne in Dinslaken.')",
+                (user_id, user_id, user_id),
+            )
+            cursor.execute(
+                "INSERT INTO user_memory (user_id, category, content, temporal) "
+                "VALUES (%s, 'location', 'Wohnt in Dinslaken', 'permanent')",
+                (user_id,),
+            )
+            location_id = cursor.lastrowid
+            conn.commit()
+            cursor.close()
+
+        token = server._new_token(user_id)
+        with patch.object(server.background_llm_manager, "is_ready", return_value=True), \
+             patch.dict(os.environ, {"ICE_CPU_MODEL": "test-cpu-model"}):
+            response = self.client.post("/v1/chat/completions", json={
+                "session_token": token,
+                "messages": [{"role": "user", "content":
+                    "Analysiere komplett neu um das Gedächtnis neu aufzubauen mit sichtbarem Fortschritt"}],
+            })
+        reply = response.json()["choices"][0]["message"]["content"]
+        self.assertIn("alle gespeicherten nutzernachrichten", reply.casefold())
+        job_id = int(reply.split("#", 1)[1].split()[0])
+        manager = types.SimpleNamespace(is_ready=lambda role: True)
+        outputs = [
+            [{"content": "Nutzt einen ESP32 mit PSRAM", "category": "personal",
+              "temporal": "permanent", "ttl_hours": None,
+              "evidence": "Ich nutze einen ESP32 mit PSRAM"}],
+            [{"content": "Wohnt in Dinslaken", "category": "location",
+              "temporal": "permanent", "ttl_hours": None,
+              "evidence": "Ich wohne in Dinslaken"}],
+        ]
+        with patch("workers.review._json_response", side_effect=outputs):
+            self.assertTrue(run_next_review(manager))
+
+        review = get_review(user_id, job_id)
+        self.assertEqual((review[2], review[7]), ("completed", "rebuild"))
+        self.assertEqual((review[8], review[9]), (True, 2))
+        self.assertEqual(review[-1][0][0:2], ("add", "user_memory"))
+        candidate_id = review[-1][0][-1]
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE review_jobs SET status = 'running', checked_count = 1 WHERE id = %s",
+                (job_id,),
+            )
+            conn.commit()
+            cursor.close()
+        progress = self.client.post("/v1/chat/completions", json={
+            "session_token": token,
+            "messages": [{"role": "user", "content": f"Analyse Status {job_id}"}],
+        }).json()["choices"][0]["message"]["content"]
+        self.assertIn("Fortschritt: 1 von 2 Nachrichten", progress)
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE review_jobs SET status = 'completed', checked_count = 2 WHERE id = %s",
+                (job_id,),
+            )
+            conn.commit()
+            cursor.close()
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT COUNT(*) FROM user_memory WHERE id = %s", (location_id,))
+            self.assertEqual(cursor.fetchone()[0], 1)
+            cursor.close()
+        self.assertEqual(apply_review(user_id, job_id, candidate_id), 1)
+        with get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT category, content FROM user_memory WHERE user_id = %s ORDER BY id",
+                (user_id,),
+            )
+            self.assertEqual(cursor.fetchall(), [
+                ("location", "Wohnt in Dinslaken"),
+                ("personal", "Nutzt einen ESP32 mit PSRAM"),
+            ])
+            cursor.close()
+
     def test_review_moves_a_named_third_party_fact_to_relation_memory(self):
         from db.connection import get_connection
         from db.review import apply_review, create_review, get_review

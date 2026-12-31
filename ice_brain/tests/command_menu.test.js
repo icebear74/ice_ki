@@ -77,6 +77,7 @@ test('unfinished commands are blocked without blocking complete commands', () =>
   for (const text of ['hilfe', 'Analyse Status', 'Analyse anwenden 12 34', 'informiere dich über Europa-Park']) {
     assert.equal(context.isIncompleteCommand(text), false, text);
   }
+  assert.equal(context.isIncompleteCommand('Analysiere komplett neu um das Gedächtnis neu aufzubauen'), false);
 });
 
 test('admin action and closing the menu preserve the draft', () => {
