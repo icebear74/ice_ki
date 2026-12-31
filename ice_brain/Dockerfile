@@ -2,13 +2,12 @@ FROM node:24-bookworm AS webdeps
 WORKDIR /deps
 RUN npm install --ignore-scripts --no-audit --no-fund --save-exact marked@12.0.2 dompurify@3.5.2
 
-FROM python:3.11-slim
+FROM pytorch/pytorch:2.6.0-cuda12.6-cudnn9-runtime
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     HF_HOME=/data/huggingface ICE_BRAIN_LOG_DIR=/tmp/ice-brain
 COPY requirements.runtime.txt /app/requirements.runtime.txt
-RUN pip install --no-cache-dir 'https://download.pytorch.org/whl/cpu/torch-2.12.1%2Bcpu-cp311-cp311-manylinux_2_28_x86_64.whl#sha256=04cd8b002c03dd6a246fbb4ae5abf1edd42adf0a9929ad82162c973e5737b5ac' \
-    && pip install --no-cache-dir -r /app/requirements.runtime.txt \
+RUN pip install --no-cache-dir -r /app/requirements.runtime.txt \
     && mkdir -p /tmp/ice-brain /data/huggingface \
     && chown -R 10001:10001 /tmp/ice-brain /data
 RUN useradd --system --uid 10001 --home-dir /tmp/ice-brain --no-create-home --shell /usr/sbin/nologin ice-brain

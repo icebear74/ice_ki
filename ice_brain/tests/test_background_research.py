@@ -47,14 +47,17 @@ class BackgroundResearchTests(unittest.TestCase):
             ["Silver Star"],
         )
 
-    def test_cpu_model_load_and_generation_use_cpu(self):
+    def test_background_model_load_and_generation_use_cpu(self):
         from cpu_llm import CpuLLMManager
         torch = Mock()
         torch.inference_mode.return_value.__enter__ = Mock()
         torch.inference_mode.return_value.__exit__ = Mock(return_value=False)
         tokenizer = Mock()
         tokenizer.eos_token_id = 1
-        tokenizer.apply_chat_template.return_value.shape = (1, 3)
+        inputs = MagicMock()
+        inputs.shape = (1, 3)
+        inputs.to.return_value = inputs
+        tokenizer.apply_chat_template.return_value = inputs
         tokenizer.decode.return_value = " [] "
         model = MagicMock()
         transformers = Mock()
@@ -68,6 +71,45 @@ class BackgroundResearchTests(unittest.TestCase):
         model.to.assert_called_once_with("cpu")
         torch.set_num_threads.assert_called_once_with(14)
         self.assertFalse(tokenizer.apply_chat_template.call_args.kwargs["return_dict"])
+        inputs.to.assert_called_once_with("cpu")
+
+    def test_background_model_loads_fp16_and_generates_on_cuda(self):
+            from cpu_llm import CpuLLMManager
+            torch = Mock()
+            torch.float16 = "fp16"
+            torch.cuda.is_available.return_value = True
+            torch.inference_mode.return_value.__enter__ = Mock()
+            torch.inference_mode.return_value.__exit__ = Mock(return_value=False)
+            inputs = MagicMock()
+            inputs.shape = (1, 3)
+            inputs.to.return_value = inputs
+            tokenizer = Mock()
+            tokenizer.eos_token_id = 1
+            tokenizer.apply_chat_template.return_value = inputs
+            tokenizer.decode.return_value = " [] "
+            model = MagicMock()
+            transformers = Mock()
+            transformers.AutoTokenizer.from_pretrained.return_value = tokenizer
+            transformers.AutoModelForCausalLM.from_pretrained.return_value = model
+            with patch.dict(sys.modules, {"torch": torch, "transformers": transformers}):
+                manager = CpuLLMManager("test-model", threads=4, device="cuda:0")
+                manager.load()
+                self.assertEqual(manager.chat_completion("router", [Mock(role="user", content="test")]), "[]")
+            model.to.assert_called_once_with("cuda:0")
+            transformers.AutoModelForCausalLM.from_pretrained.assert_called_once_with(
+                "test-model", torch_dtype="fp16",
+            )
+            inputs.to.assert_called_once_with("cuda:0")
+
+    def test_cuda_device_must_be_available(self):
+            from cpu_llm import CpuLLMManager
+            torch = Mock()
+            torch.cuda.is_available.return_value = False
+            transformers = Mock()
+            with patch.dict(sys.modules, {"torch": torch, "transformers": transformers}):
+                with self.assertRaisesRegex(RuntimeError, "CUDA.*nicht verfügbar"):
+                    CpuLLMManager("test-model", device="cuda:0").load()
+            transformers.AutoTokenizer.from_pretrained.assert_not_called()
 
     def test_comprehensive_research_follows_two_link_levels(self):
         manager = Mock()

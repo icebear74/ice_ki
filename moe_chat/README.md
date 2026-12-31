@@ -6,18 +6,17 @@ Diese Variante verbindet die ice_brain-Oberfläche, benutzergetrennte
 Erinnerungen und Recherche mit dem MoE. Der Modellserver und ice_brain laufen
 im selben Pod; nur ice_brain ist über Port 30862 erreichbar. Der Modellserver
 lauscht ausschließlich auf `127.0.0.1` im Pod. Das MoE beantwortet Chats;
-Embeddings laufen auf der CPU. Das kleine Modell `Qwen/Qwen2.5-0.5B-Instruct` übernimmt auf der CPU
-Klassifizierung, Erinnerungsextraktion und Hintergrundjobs. Es wird beim ersten
-Start zusätzlich heruntergeladen und benötigt Arbeitsspeicher; das MoE auf der
-GPU wird dafür nicht verwendet. Solange das CPU-Modell lädt oder nicht verfügbar
-ist, fallen diese Hintergrundfunktionen aus; fehlgeschlagene Ladevorgänge werden
-alle fünf Minuten erneut versucht.
-Das CPU-Modell nutzt standardmäßig 14 Threads (`ICE_CPU_THREADS` in
-`k8s/brain.yaml`); der Brain-Container fordert 14 CPUs an und ist auf 14 begrenzt.
-Der Modellcontainer fordert zusätzlich zwei CPUs an und kann zeitweise weitere
-nutzen. Sind insgesamt nicht mindestens 16 CPUs für den Pod verfügbar, bleibt
-er beim Scheduling ausstehend; Threadzahl und CPU-Anforderung müssen dann
-gemeinsam reduziert werden. Mehr Threads erhöhen nicht die Modellqualität.
+Embeddings laufen auf der CPU. Das kleine Modell `Qwen/Qwen2.5-0.5B-Instruct`
+übernimmt Klassifizierung, Erinnerungsextraktion und Hintergrundjobs auf der
+GPU in FP16. Es wird beim ersten Start heruntergeladen. Das kleine Modell und
+das MoE teilen sich dieselbe Tesla; NVIDIA-GPU-Time-Slicing muss dafür mindestens
+zwei `nvidia.com/gpu`-Shares auf dem Node anbieten. Time-Slicing teilt die GPU
+zeitlich, nicht den VRAM: der Speicherverbrauch beider Modelle und von Plex
+addiert sich weiterhin. Der Brain-Container nutzt standardmäßig vier CPU-Threads
+und fordert vier CPUs an. Der Modellcontainer fordert zusätzlich zwei CPUs an
+und kann zeitweise weitere nutzen. Solange das kleine Modell lädt oder nicht
+verfügbar ist, fallen seine Hintergrundfunktionen aus; fehlgeschlagene
+Ladevorgänge werden alle fünf Minuten erneut versucht.
 
 Voraussetzungen sind ein **x86-64**-Node mit P100, k3s und NVIDIA-Runtime wie
 unten beschrieben, MariaDB **ab 11.7**, das Kommando `mariadb` oder `mysql`
@@ -99,7 +98,7 @@ kubectl -n moe-chat logs -f deployment/moe-chat -c server
 ### Hintergrundrecherche
 
 Etwa alle fünf Minuten werden bis zu fünf passende persönliche Erinnerungen
-recherchiert. Das CPU-Modell schlägt kurze Begriffe aus der Erinnerung vor;
+recherchiert. Das kleine GPU-Modell schlägt kurze Begriffe aus der Erinnerung vor;
 zu gefundenen Wikipedia-Artikeln wählt es bis zu drei tatsächlich verlinkte
 Artikel für weiteres Hintergrundwissen. Das Ergebnis wird mit der Erinnerung
 verknüpft und bei passenden späteren Gesprächen als **allgemeines**, quellen-
@@ -126,15 +125,15 @@ Erinnerungen, verknüpfte Quellen und die letzten fünf Aufträge mit Status.
 ### Erinnerungen erneut analysieren
 
 `analysiere die letzten 2 Tage neu` startet standardmäßig eine Neuanalyse mit
-dem CPU-Modell. Mit `analysiere die letzten 2 Tage neu mit Hauptmodell` lässt
+dem kleinen GPU-Modell. Mit `analysiere die letzten 2 Tage neu mit Hauptmodell` lässt
 sich stattdessen ausdrücklich das Hauptmodell verwenden (auch `mit Hauptmodell
 neu` ist gültig; 1–30 Tage, Ziffern verwenden). `Analyse Status` oder
 `Analyse Status <ID>`
 zeigt den Stand und alle Vorschläge mit Begründung sowie Gesprächszitat oder
-Quellenauszug. Das CPU-Modell schlägt gegebenenfalls das Entfernen oder Verfeinern
+Quellenauszug. Das kleine Modell schlägt gegebenenfalls das Entfernen oder Verfeinern
 von Erinnerungen, neue persönliche Fakten und das Entfernen unpassender
 Recherche-Verknüpfungen vor. Prüfe die Vorschläge:
-Auch das CPU-Modell kann etwas übersehen oder falsch interpretieren; das
+Auch das kleine Modell kann etwas übersehen oder falsch interpretieren; das
 Hauptmodell steht für eine erneute, leistungsfähigere Analyse zur Verfügung.
 Ausdrückliche Hobbys können als dauerhaft korrigiert werden. Ein einmaliges
 Erlebnis kann als vergangene Tatsache gespeichert werden, ohne daraus eine
@@ -155,7 +154,7 @@ aus dem Zeitraum. Ohne gespeicherte Nachrichten schlägt der Auftrag fehl. Ein
 Durchlauf ist auf 100 Nachrichten, 80 Erinnerungen, 100 Recherche-Verknüpfungen und 12.000 Zeichen
 Nachrichtentext begrenzt; bei Überschreitung einen kürzeren Zeitraum wählen.
 Jede Nachricht wird einzeln ausgewertet; viele Nachrichten oder Erinnerungen
-erfordern viele Modellaufrufe und können dauern. Ohne verfügbares CPU-Modell
+erfordern viele Modellaufrufe und können dauern. Ohne verfügbares kleines Modell
 explizit `neu mit Hauptmodell` angeben.
 
 Bei normalen Sachfragen antwortet das Hauptmodell zuerst aus seinem Wissen und

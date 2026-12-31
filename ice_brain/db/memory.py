@@ -818,7 +818,7 @@ def extract_memories_sync(
     try:
         wait_until_ready = getattr(llm_manager, "wait_until_ready", None)
         if wait_until_ready and not wait_until_ready(600):
-            logger.warning("Memory extraction skipped: CPU model was not ready within ten minutes.")
+            logger.warning("Memory extraction skipped: small model was not ready within ten minutes.")
             return
         if not llm_manager.is_ready("router") and not llm_manager.is_ready("main"):
             logger.info("Memory extraction skipped – no model available.")

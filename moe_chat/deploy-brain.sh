@@ -55,6 +55,12 @@ kubectl get nodes -l "kubernetes.io/hostname=$node" -o name | grep -q '^node/' |
   echo "No Kubernetes node has hostname label $node." >&2
   exit 1
 }
+gpu_shares=$(kubectl get nodes -l "kubernetes.io/hostname=$node" \
+  -o jsonpath='{.items[0].status.allocatable.nvidia\.com/gpu}')
+if [[ ! "$gpu_shares" =~ ^[0-9]+$ ]] || (( gpu_shares < 2 )); then
+  echo "The node must advertise at least two nvidia.com/gpu shares; enable NVIDIA time-slicing." >&2
+  exit 1
+fi
 db_host=${ICE_DB_HOST:-$(kubectl get nodes -l "kubernetes.io/hostname=$node" -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')}
 if [[ ! "$db_host" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]; then
   echo "Invalid or missing MariaDB host: $db_host" >&2

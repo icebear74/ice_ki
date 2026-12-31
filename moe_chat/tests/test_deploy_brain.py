@@ -38,6 +38,7 @@ fi
             "kubectl": """
 printf 'kubectl %s\\n' "$*" >> "$CALLS"
 case "$*" in
+  'get nodes '*allocatable*) echo "${GPU_SHARES:-2}" ;;
   'get nodes '*jsonpath*) echo 192.0.2.10 ;;
   'get nodes '*) echo node/ice-nas ;;
   'create namespace '*) echo namespace ;;
@@ -84,8 +85,10 @@ esac
         self.assertIn("            - 127.0.0.1", manifest)
         self.assertIn("targetPort: brain-http", manifest)
         self.assertIn("registry.local:5000/ice-brain:1.0", manifest)
-        self.assertIn('name: ICE_CPU_THREADS\n              value: "14"', manifest)
-        self.assertEqual(manifest.count('cpu: "14"'), 2)
+        self.assertIn('name: ICE_CPU_THREADS\n              value: "4"', manifest)
+        self.assertIn("name: ICE_BACKGROUND_DEVICE\n              value: cuda:0", manifest)
+        self.assertEqual(manifest.count('cpu: "4"'), 2)
+        self.assertEqual(manifest.count('nvidia.com/gpu: "1"'), 4)
         self.assertIn('value: "192.0.2.10"', manifest)
         self.assertNotIn(db_password, manifest)
         self.assertNotIn(admin_password, first.stdout)
@@ -104,6 +107,12 @@ esac
         result = self.run_deploy(DB_VERSION="11.6.2-MariaDB")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("11.7 or newer", result.stderr)
+
+    def test_requires_two_time_sliced_gpu_shares(self):
+        result = self.run_deploy(GPU_SHARES="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("at least two nvidia.com/gpu shares", result.stderr)
+        self.assertFalse((self.directory / "manifest").exists())
 
     def test_build_failure_does_not_apply_deployment(self):
         result = self.run_deploy(FAIL_BUILD="yes")

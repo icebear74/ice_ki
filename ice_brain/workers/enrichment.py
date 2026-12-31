@@ -365,7 +365,7 @@ def _enrich_single(llm_manager: "LLMManager", memory_id: int, content: str) -> b
         and f" {normalize(term)} " in f" {normalized_fact} "
     ]
     if terms and not grounded_terms:
-        raise ValueError("CPU model returned no search terms grounded in the memory")
+        raise ValueError("Small model returned no search terms grounded in the memory")
     terms = list(dict.fromkeys(grounded_terms))[:MAX_WIKI_QUERIES_PER_FACT]
     seen: set[str] = set()
 

@@ -360,14 +360,17 @@ async def startup() -> None:
         cpu_threads = int(os.environ.get("ICE_CPU_THREADS", "4"))
         if cpu_threads < 1:
             raise ValueError("ICE_CPU_THREADS muss mindestens 1 sein.")
-        background_llm_manager = CpuLLMManager(cpu_model, threads=cpu_threads)
+        background_device = os.environ.get("ICE_BACKGROUND_DEVICE", "cpu").strip()
+        background_llm_manager = CpuLLMManager(
+            cpu_model, threads=cpu_threads, device=background_device,
+        )
 
         async def load_cpu_model() -> None:
             while not background_llm_manager.is_ready("main"):
                 try:
                     await asyncio.to_thread(background_llm_manager.load)
                 except Exception:
-                    logger.exception("CPU model load failed; retrying in five minutes.")
+                    logger.exception("Small background model load failed; retrying in five minutes.")
                     await asyncio.sleep(300)
 
         asyncio.create_task(load_cpu_model())
@@ -432,7 +435,7 @@ async def startup() -> None:
         asyncio.ensure_future(research_loop(background_llm_manager))
         asyncio.ensure_future(review_loop(background_llm_manager, llm_manager))
         if not cpu_model:
-            logger.info("CPU review model unavailable; reviews can still use the main model.")
+            logger.info("Small background model unavailable; reviews can still use the main model.")
         logger.info("Enrichment background loop registered.")
     except Exception as exc:  # noqa: BLE001
         logger.warning("Could not start enrichment loop: %s", exc)
@@ -1659,14 +1662,16 @@ async def chat_completion(
                 requested_model = (review_request.group(2) or review_request.group(3) or "cpu").lower()
                 model_name = "main" if requested_model == "hauptmodell" else "cpu"
                 if model_name == "cpu" and not os.environ.get("ICE_CPU_MODEL", "").strip():
-                    return JSONResponse(status_code=503, content={"error": "Für die CPU-Neuanalyse muss ICE_CPU_MODEL konfiguriert sein. Alternativ: 'analysiere die letzten 2 Tage mit Hauptmodell neu'."})
+                    return JSONResponse(status_code=503, content={"error": "Das kleine Neuanalysemodell ist nicht konfiguriert. Alternativ: 'analysiere die letzten 2 Tage mit Hauptmodell neu'."})
                 selected_manager = llm_manager if model_name == "main" else background_llm_manager
                 if not selected_manager.is_ready("main"):
                     return JSONResponse(status_code=503, content={"error": "Das ausgewählte Modell ist momentan nicht verfügbar."})
                 review_id = await asyncio.to_thread(create_review, authed_user_id, days, model_name)
+                device = os.environ.get("ICE_BACKGROUND_DEVICE", "cpu")
+                small_model_label = "Kleines GPU-Modell" if device.startswith("cuda") else "Kleines CPU-Modell"
                 reply = (
                     f"Neuanalyse #{review_id} der letzten {days} Tage ist vorgemerkt. "
-                    f"Modell: {'Hauptmodell' if model_name == 'main' else 'CPU-Modell'}. "
+                    f"Modell: {'Hauptmodell' if model_name == 'main' else small_model_label}. "
                     f"Mit `Analyse Status {review_id}` zeige ich die Vorschläge. "
                     "Es wird nichts ohne Bestätigung geändert; Gespräche bleiben erhalten."
                 )
@@ -1682,7 +1687,10 @@ async def chat_completion(
                 else:
                     review_id, days, status, checked, error, model_name, proposals = review
                     labels = {"queued": "wartet", "running": "läuft", "completed": "fertig", "applied": "angewendet", "failed": "fehlgeschlagen"}
-                    model_label = "Hauptmodell" if model_name == "main" else "CPU-Modell"
+                    device = os.environ.get("ICE_BACKGROUND_DEVICE", "cpu")
+                    model_label = "Hauptmodell" if model_name == "main" else (
+                        "Kleines GPU-Modell" if device.startswith("cuda") else "Kleines CPU-Modell"
+                    )
                     reply = f"**Analyse #{review_id}:** {labels.get(status, status)}, Zeitraum {days} Tage, Modell: {model_label}, {checked} Erinnerungen geprüft."
                     if error:
                         reply += f"\n{'Hinweis' if status == 'completed' else 'Fehler'}: {error}"
@@ -1747,7 +1755,9 @@ async def chat_completion(
                 reply = f"**Dein Wissen:** {stats['memories']} Erinnerungen, {stats['sources']} verknüpfte Wikipedia-Quellen."
                 if os.environ.get("ICE_CPU_MODEL"):
                     state = "bereit" if background_llm_manager.is_ready("main") else "lädt oder nicht verfügbar"
-                    reply += f"\n**CPU-Modell:** {state}."
+                    device = os.environ.get("ICE_BACKGROUND_DEVICE", "cpu")
+                    device_label = "GPU" if device.startswith("cuda") else "CPU"
+                    reply += f"\n**Kleines Modell ({device_label}):** {state}."
                 if stats["jobs"]:
                     labels = {"queued": "wartet", "running": "läuft", "completed": "fertig", "failed": "fehlgeschlagen"}
                     reply += "\n\n**Letzte Recherchen:**"
@@ -1783,7 +1793,7 @@ async def chat_completion(
             "  `informiere dich über <Thema>` – kleine Wikipedia-Recherche starten",
             "  `informiere dich umfassend über <Thema>` – größere Recherche starten",
             "  `Statistik` – eigene Erinnerungen und Rechercheaufträge anzeigen",
-            "  `analysiere die letzten 2 Tage neu` – CPU-Neuanalyse; für das Hauptmodell `neu mit Hauptmodell`",
+            "  `analysiere die letzten 2 Tage neu` – Analyse mit kleinem GPU-Modell; für das Hauptmodell `neu mit Hauptmodell`",
             "  `Analyse Status` – Vorschläge anzeigen; `Analyse anwenden <ID>` – alle bestätigen",
         ]
         if is_admin:

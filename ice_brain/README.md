@@ -171,7 +171,7 @@ Der Worker `workers/enrichment.py` prüft alle fünf Minuten persönliche
 Erinnerungen der Kategorien preference, hobby, personal und experience. Er
 ermittelt kurze Suchbegriffe, ruft Wikipedia-Artikel und ausgewählte tatsächlich
 verlinkte Artikel ab und verknüpft diese mit der jeweiligen Erinnerung.
-Im integrierten Deployment übernimmt ein separates CPU-Modell die Extraktion
+Im integrierten Deployment übernimmt ein separates GPU-Modell die Extraktion
 und Recherche. Weitere Details und Datenschutzhinweise stehen in
 `moe_chat/README.md`.
 

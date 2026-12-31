@@ -100,7 +100,9 @@ spec:
             - name: ICE_CPU_MODEL
               value: Qwen/Qwen2.5-0.5B-Instruct
             - name: ICE_CPU_THREADS
-              value: "14"
+              value: "4"
+            - name: ICE_BACKGROUND_DEVICE
+              value: cuda:0
             - name: ICE_BACKGROUND_RESEARCH
               valueFrom:
                 configMapKeyRef:
@@ -156,10 +158,13 @@ spec:
           resources:
             requests:
               memory: 2Gi
-              cpu: "14"
+              cpu: "4"
+              # Shares one physical GPU with the model server through time-slicing.
+              nvidia.com/gpu: "1"
             limits:
               memory: 8Gi
-              cpu: "14"
+              cpu: "4"
+              nvidia.com/gpu: "1"
           volumeMounts:
             - name: embedding-cache
               mountPath: /data
