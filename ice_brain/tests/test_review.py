@@ -124,6 +124,46 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(result[0][5], "Mag Kräutertee")
         self.assertNotIn("Kaffee", str(result))
 
+    def test_new_memory_requires_matching_first_person_evidence(self):
+        manager = Mock()
+        manager.chat_completion.side_effect = [
+            json.dumps([{
+                "content": "Mag Tee", "category": "preference", "temporal": "permanent",
+                "ttl_hours": None, "evidence": "magst du das auch",
+            }]),
+            json.dumps([{
+                "content": "Andrea Kaiser ist 40 Jahre alt", "category": "personal",
+                "temporal": "permanent", "ttl_hours": None,
+                "evidence": "ich unterhalte mich grade mit einer bekannten die andrea kaiser heißt",
+            }]),
+        ]
+        warnings = []
+        result = review._proposals(manager, [
+            "Ich trinke grade einen espresso .. magst du das auch ?",
+            "ch unterhalte mich grade mit einer bekannten die andrea kaiser heißt",
+        ], [], warnings=warnings)
+        self.assertEqual([row[5] for row in result], ["Trinkt gerade Espresso"])
+        self.assertEqual(len(warnings), 2)
+
+    def test_explicit_hobby_and_current_drink_are_proposed_without_model_inference(self):
+        manager = Mock()
+        manager.chat_completion.side_effect = ["[]", "[]"]
+        result = review._proposals(manager, [
+            "Ich trinke grade einen espresso .. magst du das auch ?",
+            "ich fahre sehr gerne Achterbahn.",
+        ], [])
+        self.assertEqual([(row[5], row[6], row[10], row[11]) for row in result], [
+            ("Trinkt gerade Espresso", "activity", "current", 8),
+            ("Fährt gerne Achterbahn", "hobby", "permanent", None),
+        ])
+        self.assertEqual(result[0][7], "Ich trinke grade einen espresso")
+
+    def test_first_person_fact_evidence_must_include_fact_terms(self):
+        self.assertFalse(review._is_grounded_user_fact("Mag Tee", "Ich trinke grade einen Espresso."))
+        self.assertFalse(review._is_grounded_user_fact("Andrea Kaiser ist 40 Jahre alt", "Ich unterhalte mich mit Andrea Kaiser."))
+        self.assertTrue(review._is_grounded_user_fact("Fährt gerne Achterbahn", "Wusstest du, dass ich gerne Achterbahn fahre?"))
+        self.assertTrue(review._is_grounded_user_fact("Trinkt gerade Espresso", "Ich trinke grade einen Espresso."))
+
     def test_no_conversation_is_not_silently_reported_as_reviewed(self):
         with self.assertRaisesRegex(ValueError, "Keine gespeicherten Nutzernachrichten"):
             review._proposals(Mock(), [], [])

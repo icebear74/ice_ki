@@ -130,12 +130,15 @@ Erinnerungen, verknüpfte Quellen und die letzten fünf Aufträge mit Status.
 
 `Analysiere komplett neu um das Gedächtnis neu aufzubauen` wertet alle
 gespeicherten Nutzernachrichten aus, nicht nur einen begrenzten Zeitraum.
+Antworten des Assistenten werden dabei nicht als Gesprächsbelege verwendet.
 Dabei werden ausschließlich belegte neue persönliche Fakten vorgeschlagen;
 der vorhandene Speicher wird weder gelöscht noch verändert. Vorschläge lassen
 sich anschließend einzeln prüfen und übernehmen. `mit Hauptmodell` wählt das
 Hauptmodell statt des kleinen Modells. Ergänze `mit Fortschritt`, um beim
 Abfragen mit `Analyse Status <ID>` die bereits verarbeiteten Nachrichten zu
 sehen. Das zeigt Statuszahlen und Prüfergebnisse, nicht den internen Denktext.
+Eine Aussage wie „Ich trinke gerade einen Espresso“ ist eine vorübergehende
+Aktivität und belegt für sich keine dauerhafte Vorliebe für Espresso.
 
 `analysiere die letzten 2 Tage neu` startet standardmäßig eine Neuanalyse mit
 dem kleinen GPU-Modell. Mit `analysiere die letzten 2 Tage neu mit Hauptmodell` lässt

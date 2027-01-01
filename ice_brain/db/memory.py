@@ -362,7 +362,7 @@ def _explicit_favorite_facts(message: str) -> list[tuple[str, str]]:
     return results
 
 
-def _explicit_coaster_hobby_facts(message: str) -> list[str]:
+def _explicit_coaster_hobby_facts(message: str) -> list[tuple[str, str]]:
     """Capture a direct first-person statement that the user enjoys roller coasters."""
     patterns = (
         r"\bich\s+fahre\s+(?:(?:sehr|richtig|wirklich)\s+)?gerne\s+achterbahn(?:en)?\b",
@@ -377,7 +377,26 @@ def _explicit_coaster_hobby_facts(message: str) -> list[str]:
             prefix = message[statement_start:match.start()]
             if re.search(r"\b(?:wenn|falls|ob|vielleicht|würde|wuerde|könnte|koennte|nicht)\b", prefix, re.IGNORECASE):
                 continue
-            facts.append("Fährt gerne Achterbahn")
+            facts.append(("Fährt gerne Achterbahn", match.group()))
+    return list(dict.fromkeys(facts))
+
+
+def _explicit_current_drink_facts(message: str) -> list[tuple[str, str]]:
+    """Capture a directly stated current drink without inferring a lasting preference."""
+    pattern = r"\bich\s+trinke\s+(?:gerade|grade|grad)\s+(?:einen?\s+|ein(?:e|en)?\s+)?([^\s,.!?;]+)"
+    facts = []
+    for match in re.finditer(pattern, message, re.IGNORECASE):
+        statement_start = max(
+            message.rfind(".", 0, match.start()),
+            message.rfind("!", 0, match.start()),
+            message.rfind("?", 0, match.start()),
+            message.rfind("\n", 0, match.start()),
+        ) + 1
+        prefix = message[statement_start:match.start()]
+        if re.search(r"\b(?:wenn|falls|ob|vielleicht|würde|wuerde|könnte|koennte|nicht)\b", prefix, re.IGNORECASE):
+            continue
+        drink = match.group(1)
+        facts.append((f"Trinkt gerade {drink[0].upper()}{drink[1:]}", match.group().strip()))
     return list(dict.fromkeys(facts))
 
 
@@ -824,7 +843,7 @@ def extract_memories_sync(
                         "subject": "user", "content": content, "category": "preference",
                         "importance": 0.8, "temporal": "permanent", "ttl": None,
                     })
-        for content in _explicit_coaster_hobby_facts(user_message):
+        for content, _evidence in _explicit_coaster_hobby_facts(user_message):
             matched_fact = next(
                 (
                     fact for fact in facts_raw
@@ -846,6 +865,30 @@ def extract_memories_sync(
                 facts_raw.append({
                     "subject": "user", "content": content, "category": "hobby",
                     "importance": 0.8, "temporal": "permanent", "ttl": None,
+                })
+        for content, _evidence in _explicit_current_drink_facts(user_message):
+            drink = content.split()[-1]
+            matched_fact = next(
+                (
+                    fact for fact in facts_raw
+                    if isinstance(fact, dict)
+                    and str(fact.get("subject", "user")).strip().lower() == "user"
+                    and re.search(r"\b" + re.escape(drink) + r"\b", str(fact.get("content", "")), re.IGNORECASE)
+                ),
+                None,
+            )
+            if matched_fact:
+                matched_fact.update({
+                    "content": content,
+                    "category": "activity",
+                    "importance": 0.6,
+                    "temporal": "current",
+                    "ttl": "8h",
+                })
+            else:
+                facts_raw.append({
+                    "subject": "user", "content": content, "category": "activity",
+                    "importance": 0.6, "temporal": "current", "ttl": "8h",
                 })
         if not facts_raw and not ambiguities:
             logger.info(

@@ -102,6 +102,38 @@ def _is_third_party_evidence(evidence: str) -> bool:
     ))
 
 
+def _is_grounded_user_fact(fact: str, evidence: str) -> bool:
+    """Require the cited quote itself to identify the user and support the fact."""
+    first_person = re.compile(r"\b(?:ich|mich|mir|mein(?:e|en|em|er|es)?)\b", re.IGNORECASE)
+    generic_terms = {
+        "alt", "bin", "bruder", "brüder", "fahre", "fahrt", "fahren", "hat", "habe",
+        "haben", "ist", "sind", "mag", "magst", "liebe", "liebt", "gerne", "sehr",
+        "trinke", "trinkt", "trinken", "wohne", "wohnt", "wohnen", "besitze", "besitzt",
+        "nutze", "nutzt", "spiele", "spielt", "spiele", "gerade", "grade", "heute",
+        "morgen", "jahre", "jahr", "mit", "einen", "eine", "einer", "einem", "der",
+        "die", "das", "den", "dem", "des", "und", "oder", "für", "von", "in",
+        "meine", "meiner", "meinen", "mein", "gerade", "dauerhaft",
+    }
+
+    def tokens(text: str) -> set[str]:
+        values = set(re.findall(r"[^\W_]+", text.casefold()))
+        return {value[:-2] if len(value) > 6 and value.endswith("en") else value for value in values}
+
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", evidence):
+        if not first_person.search(sentence):
+            continue
+        evidence_tokens = tokens(sentence)
+        fact_tokens = tokens(fact)
+        meaningful = fact_tokens - generic_terms
+        if not meaningful.intersection(evidence_tokens):
+            continue
+        numbers = set(re.findall(r"\b\d+\b", fact))
+        if not numbers.issubset(set(re.findall(r"\b\d+\b", sentence))):
+            continue
+        return True
+    return False
+
+
 def _matches_existing_fact(fact: str, category: str, memories: list[tuple], output: list[tuple]) -> bool:
     if category == "location":
         from tools.geocoding import location_place_name
@@ -499,6 +531,10 @@ def _proposals(
                 if warnings is not None:
                     warnings.append("Ein vorgeschlagener neuer Fakt ist nicht durch ein Gesprächszitat belegt.")
                 continue
+            if not _is_grounded_user_fact(fact, evidence):
+                if warnings is not None:
+                    warnings.append("Ein neuer persönlicher Fakt wurde verworfen, weil sein Beleg keine passende Selbstaussage enthält.")
+                continue
             fact = fact.strip()
             if _is_third_party_evidence(evidence):
                 if warnings is not None:
@@ -508,8 +544,20 @@ def _proposals(
                 continue
             output.append(("user_memory", "add", None, None, "", fact, category, evidence, None,
                            "Neu aus dem Gespräch extrahiert", temporal, ttl_hours, None, None))
-    from db.memory import _explicit_favorite_facts
+    from db.memory import (
+        _explicit_coaster_hobby_facts,
+        _explicit_current_drink_facts,
+        _explicit_favorite_facts,
+    )
     for message in messages:
+        for fact, evidence in _explicit_coaster_hobby_facts(message):
+            if not _matches_existing_fact(fact, "hobby", memories, output):
+                output.append(("user_memory", "add", None, None, "", fact, "hobby", evidence, None,
+                               "Ausdrücklich genanntes Hobby", "permanent", None, None, None))
+        for fact, evidence in _explicit_current_drink_facts(message):
+            if not _matches_existing_fact(fact, "activity", memories, output):
+                output.append(("user_memory", "add", None, None, "", fact, "activity", evidence, None,
+                               "Ausdrücklich genannte aktuelle Handlung", "current", 8, None, None))
         for fact, evidence in _explicit_favorite_facts(message):
             if len(fact) > 500 or len(evidence) > 1000:
                 continue
