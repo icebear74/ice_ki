@@ -145,6 +145,35 @@ _SESSION_COOKIE = "ki_session"
 _sessions: dict[str, dict[str, str]] = {}
 
 
+def _seed_deployment_mappings() -> None:
+    if os.getenv("COMFYUI_DEPLOY_PRESETS") != "1" or _mappings.MAPPINGS_FILE.exists():
+        return
+    catalog = json.loads((APP_DIR / "deploy" / "models.json").read_text(encoding="utf-8"))
+    now = datetime.now(timezone.utc).isoformat()
+    records = [
+        {
+            "name": model["name"],
+            "display_name": model["display_name"],
+            "template_name": "default",
+            "checkpoint": model["filename"],
+            "ollama_model": catalog["ollama_model"],
+            "steps": 30,
+            "cfg": 5.0,
+            "seed": -1,
+            "width": 1024,
+            "height": 1024,
+            "sampler": "dpmpp_2m",
+            "scheduler": "karras",
+            "image_count": 1,
+            "enabled": True,
+            "created_at": now,
+            "updated_at": now,
+        }
+        for model in catalog["checkpoints"]
+    ]
+    _mappings.save_mappings(records)
+
+
 @app.on_event("startup")
 async def _startup() -> None:
     """Bootstrap admin account and seed example templates on first run."""
@@ -180,6 +209,7 @@ async def _startup() -> None:
     local_found = _registry.discover_local_templates()
     if local_found:
         logger.info("startup: discovered %d local template(s)", len(local_found))
+    _seed_deployment_mappings()
 
 
 # ---------------------------------------------------------------------------

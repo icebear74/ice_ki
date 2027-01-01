@@ -1,0 +1,20 @@
+FROM python:3.11-slim-bookworm
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git libgl1 libglib2.0-0 libgomp1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --uid 10001 --create-home app \
+    && git init /opt/ComfyUI \
+    && git -C /opt/ComfyUI remote add origin https://github.com/Comfy-Org/ComfyUI.git \
+    && git -C /opt/ComfyUI fetch --depth 1 origin 866f6cdab4bd5de95ee6296d1b418c455f67f929 \
+    && git -C /opt/ComfyUI checkout --detach FETCH_HEAD \
+    && rm -rf /opt/ComfyUI/.git \
+    && pip install --no-cache-dir torch==2.5.1 torchvision==0.20.1 torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cu124 \
+    && printf 'torch==2.5.1\ntorchvision==0.20.1\ntorchaudio==2.5.1\ntransformers==4.51.3\nnumpy==1.26.4\n' > /tmp/constraints.txt \
+    && pip install --no-cache-dir -c /tmp/constraints.txt -r /opt/ComfyUI/requirements.txt \
+    && rm /tmp/constraints.txt \
+    && chown -R 10001:10001 /opt/ComfyUI
+WORKDIR /opt/ComfyUI
+USER 10001:10001
+EXPOSE 8188
+CMD ["python", "main.py", "--listen", "0.0.0.0", "--port", "8188", "--disable-auto-launch", "--fp16-unet", "--fp32-vae", "--use-pytorch-cross-attention"]

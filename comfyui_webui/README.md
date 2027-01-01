@@ -7,6 +7,101 @@ Lokale Python-Weboberfläche für:
 3. Benutzerverwaltung mit Rollen (admin / user)
 4. Template-Freigabe-System: Admins können Workflow-Templates testen und freigeben
 
+## Komplettes Kubernetes-Deployment
+
+`deploy.sh` baut und veröffentlicht die WebUI und ComfyUI, installiert Ollama
+als separaten CPU-Dienst und lädt die Checkpoints herunter. Auf einem neuen
+Datenverzeichnis stehen danach die Vorlagen **Juggernaut XIII Ragnarok** und
+**RealVisXL V5.0** ohne Workflow-Import zur Auswahl. Standardmäßig prüft das
+Skript anschließend die Übersetzung und erzeugt mit **beiden** Modellen je ein
+1024×1024-Testbild mit zwei Steps. Das ist ein Funktionstest, keine Qualitätsbewertung.
+
+Voraussetzungen auf dem **Kubernetes-GPU-Node**:
+
+- Ein laufender Kubernetes-/K3s-Cluster mit `kubectl`, NVIDIA-Treiber,
+  NVIDIA-Device-Plugin und RuntimeClass `nvidia`; die P100 muss für Kubernetes
+  als `nvidia.com/gpu` verfügbar sein. Der Container verwendet PyTorch 2.5.1
+  mit CUDA 12.4. Der Node-Treiber muss dazu kompatibel sein.
+- Docker, `curl`, `python3`, `nvidia-smi`, `findmnt` und eine erreichbare
+  Registry. Der Kubernetes-Node muss die Registry ebenfalls erreichen können;
+  eine reine HTTP-Registry muss in dessen Container-Runtime als solche
+  eingerichtet sein.
+- `/mnt/data` ist ein eigener Mount mit mindestens 17 GiB freiem Platz für
+  noch nicht vorhandene Modelle; im Docker-Root werden mindestens 10 GiB
+  freier Platz für den Image-Build benötigt. Das Skript erstellt `/mnt/data/comfyui_models` und
+  `/mnt/data/comfyui_webui` bei Bedarf mit UID/GID 10001. Existierende
+  Verzeichnisse mit anderer Eigentümerschaft werden **nicht** verändert.
+- Internetzugang von Docker-Build und Pods zu GitHub, PyPI, PyTorch, Docker
+  Hub, Ollama und Hugging Face. Es gelten die Nutzungsbedingungen von
+  [Juggernaut Ragnarok](https://huggingface.co/Kandoo/Juggernaut-XL-Ragnarok)
+  und [RealVisXL](https://huggingface.co/SG161222/RealVisXL_V5.0).
+
+Auf dem Ziel-Node ausführen:
+
+```bash
+cd comfyui_webui
+./deploy.sh
+```
+
+Falls ein Hugging-Face-Token benötigt wird, kann er über eine vorhandene
+ConfigMap `comfyui-huggingface` im Namespace `comfyui-webui` mit dem Schlüssel
+`HF_TOKEN` eingebunden werden. Alternativ legt das Skript die ConfigMap an,
+wenn es mit `HF_TOKEN_FILE=/sicherer/pfad/hf-token ./deploy.sh` aufgerufen
+wird. Der Token steht dabei in einer lokalen Datei, nicht im Repository oder
+als Klartext im Befehl.
+**ConfigMaps sind für Geheimnisse nicht geeignet:** Wer sie lesen darf, kann
+den Token lesen. Sicherer ist ein vorhandenes Kubernetes-**Secret**
+`comfyui-huggingface` mit dem Schlüssel `HF_TOKEN`; dieses hat Vorrang vor
+der ConfigMap. Der Token wird ausschließlich dem Download-Init-Container
+bereitgestellt. Nach einer Änderung des Tokens das Deploy-Skript erneut starten,
+damit der Container neu erstellt wird.
+
+Optional kann die Registry-Adresse für die Kubernetes-Nodes und der Node-Name
+angegeben werden. Standard ist `192.168.188.8:5000` und der lokale Hostname;
+zum Pushen wird standardmäßig `127.0.0.1:5000` verwendet:
+
+```bash
+PUSH_REGISTRY=127.0.0.1:5000 ./deploy.sh 192.168.188.8:5000 mein-gpu-node
+```
+
+Das Skript muss auf diesem Node laufen. Eine bereits anderweitig belegte GPU
+wird nicht freigegeben oder fremde Deployments verändert; der ComfyUI-Pod
+bleibt dann gegebenenfalls `Pending`. Existierende Modell-Dateien werden
+anhand der festen SHA-256-Prüfsummen geprüft und bei Abweichung **nicht**
+überschrieben. Heruntergeladene Dateien werden erst nach erfolgreicher Prüfung
+atomar bereitgestellt. Die Versionen und Prüfsummen stehen in
+`deploy/models.json`; sie wechseln nicht automatisch.
+
+Nach Erfolg ist die Oberfläche über `http://<node>:30863` erreichbar. Der erste
+Admin-Zugang steht in `/mnt/data/comfyui_webui/bootstrap_credentials.txt` und
+zusätzlich einmalig im WebUI-Log. Nach Anmeldung Passwort ändern und die Datei
+löschen. Die WebUI benutzt HTTP ohne TLS; nur in einem vertrauenswürdigen Netz
+betreiben bzw. über einen abgesicherten TLS-Reverse-Proxy bereitstellen.
+ComfyUI und Ollama sind als interne Cluster-Services erreichbar und besitzen
+keine eigene Authentifizierung; der Clusterzugang muss entsprechend geschützt
+sein.
+
+Modelle liegen unter `/mnt/data/comfyui_models/checkpoints`, das Ollama-Modell
+unter `/mnt/data/comfyui_models/ollama`, Benutzer, Vorlagen und Galerie unter
+`/mnt/data/comfyui_webui`. Sind dort bereits Mappings vorhanden, werden diese
+nicht überschrieben oder automatisch ergänzt.
+
+Bei Fehlern:
+
+```bash
+kubectl -n comfyui-webui get pods -o wide
+kubectl -n comfyui-webui describe pods
+kubectl -n comfyui-webui logs deployment/comfyui -c download-checkpoints
+kubectl -n comfyui-webui logs deployment/comfyui -c comfyui
+kubectl -n comfyui-webui logs deployment/ollama -c pull-model
+```
+
+Downloads und GPU-Tests können lange dauern. `READY_TIMEOUT=240m` ist der
+Standard für jedes Deployment. `SMOKE_TEST=0 ./deploy.sh` überspringt den
+Bildtest ausdrücklich; danach ist die Bildgenerierung nicht geprüft.
+
+---
+
 ## Voraussetzungen
 
 - Lokales **Ollama** (Standard: `http://127.0.0.1:11434`)
