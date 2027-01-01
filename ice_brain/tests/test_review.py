@@ -153,10 +153,34 @@ class ReviewTests(unittest.TestCase):
             "ich fahre sehr gerne Achterbahn.",
         ], [])
         self.assertEqual([(row[5], row[6], row[10], row[11]) for row in result], [
-            ("Trinkt gerade Espresso", "activity", "current", 8),
+            ("Trinkt gerade Espresso", "activity", "current", 1),
             ("Fährt gerne Achterbahn", "hobby", "permanent", None),
         ])
         self.assertEqual(result[0][7], "Ich trinke grade einen espresso")
+
+    def test_long_message_can_yield_more_than_three_grounded_facts(self):
+        manager = Mock()
+        manager.chat_completion.return_value = json.dumps([
+            {"content": "Fährt gerne Achterbahn", "category": "hobby", "temporal": "permanent",
+             "ttl_hours": None, "evidence": "Ich fahre gerne Achterbahn"},
+            {"content": "Lieblingsachterbahnen sind Taron und Voltron", "category": "preference",
+             "temporal": "permanent", "ttl_hours": None,
+             "evidence": "Meine Lieblingsachterbahnen sind Taron und Voltron"},
+            {"content": "Trinkt gerade Espresso", "category": "activity", "temporal": "current",
+             "ttl_hours": 1, "evidence": "Ich trinke gerade Espresso"},
+            {"content": "Wohnt in Dinslaken", "category": "location", "temporal": "permanent",
+             "ttl_hours": None, "evidence": "Ich wohne in Dinslaken"},
+        ])
+        message = (
+            "Ich fahre gerne Achterbahn. Meine Lieblingsachterbahnen sind Taron und Voltron. "
+            "Ich trinke gerade Espresso – magst du den auch? Ich wohne in Dinslaken nahe Duisburg."
+        )
+        result = review._proposals(manager, [message], [])
+        self.assertEqual([row[5] for row in result], [
+            "Fährt gerne Achterbahn", "Lieblingsachterbahnen sind Taron und Voltron",
+            "Trinkt gerade Espresso", "Wohnt in Dinslaken",
+        ])
+        self.assertEqual(result[2][11], 1)
 
     def test_first_person_fact_evidence_must_include_fact_terms(self):
         self.assertFalse(review._is_grounded_user_fact("Mag Tee", "Ich trinke grade einen Espresso."))
@@ -216,7 +240,7 @@ class ReviewTests(unittest.TestCase):
         manager = Mock()
         manager.chat_completion.side_effect = [
             json.dumps({"action": "replace", "proposed": "Trinkt gerade Espresso",
-                        "category": "activity", "temporal": "current", "ttl_hours": 8,
+                        "category": "activity", "temporal": "current", "ttl_hours": 1,
                         "reason": "Aktuelle Handlung",
                         "evidence": "Ich trinke grade einen espresso"}),
             json.dumps({"action": "replace", "proposed": "Fährt gerne Achterbahn",
@@ -238,7 +262,7 @@ class ReviewTests(unittest.TestCase):
             ("replace", "Trinkt gerade Espresso", "activity"),
             ("replace", "Fährt gerne Achterbahn", "hobby"),
         ])
-        self.assertEqual([(r[10], r[11]) for r in result], [("current", 8), ("permanent", None)])
+        self.assertEqual([(r[10], r[11]) for r in result], [("current", 1), ("permanent", None)])
         self.assertEqual(manager.chat_completion.call_count, 5)
 
 

@@ -138,7 +138,10 @@ Hauptmodell statt des kleinen Modells. Ergänze `mit Fortschritt`, um beim
 Abfragen mit `Analyse Status <ID>` die bereits verarbeiteten Nachrichten zu
 sehen. Das zeigt Statuszahlen und Prüfergebnisse, nicht den internen Denktext.
 Eine Aussage wie „Ich trinke gerade einen Espresso“ ist eine vorübergehende
-Aktivität und belegt für sich keine dauerhafte Vorliebe für Espresso.
+Aktivität und belegt für sich keine dauerhafte Vorliebe für Espresso. Diese
+kurze Aktivität läuft nach einer Stunde ab. Mehrere ausdrücklich genannte
+Fakten in einer Nachricht werden einzeln geprüft; Fragen an den Assistenten
+gelten nicht als Aussagen über die Vorlieben des Benutzers.
 
 `analysiere die letzten 2 Tage neu` startet standardmäßig eine Neuanalyse mit
 dem kleinen GPU-Modell. Mit `analysiere die letzten 2 Tage neu mit Hauptmodell` lässt

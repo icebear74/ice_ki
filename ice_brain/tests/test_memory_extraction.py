@@ -72,6 +72,27 @@ class MemoryExtractionTests(unittest.TestCase):
         self.assertEqual(fact["temporal"], "permanent")
         self.assertIsNone(fact["ttl"])
 
+    def test_explicit_current_espresso_is_saved_as_short_activity(self):
+        manager = Mock()
+        manager.is_ready.return_value = True
+        manager.wait_until_ready.return_value = True
+        manager.chat_completion.return_value = json.dumps({"facts": []})
+        conn = MagicMock()
+        models_module = types.ModuleType("models")
+        models_module.ChatMessage = lambda role, content: types.SimpleNamespace(role=role, content=content)
+        connection_module = types.ModuleType("db.connection")
+        connection_module.get_connection = Mock(return_value=conn)
+
+        with patch.dict(sys.modules, {"models": models_module, "db.connection": connection_module}), \
+             patch.object(memory, "_upsert_fact", return_value=1) as upsert:
+            memory.extract_memories_sync("alice", "Ich trinke grade einen espresso .. magst du das auch ?", manager)
+
+        fact = upsert.call_args.args[2]
+        self.assertEqual(fact["content"], "Trinkt gerade Espresso")
+        self.assertEqual(fact["category"], "activity")
+        self.assertEqual(fact["temporal"], "current")
+        self.assertEqual(fact["ttl"], "1h")
+
     def test_explicit_coaster_hobby_detection_ignores_hypotheticals(self):
         self.assertEqual(
             memory._explicit_coaster_hobby_facts("Wenn ich Achterbahn fahre, wird mir schlecht."),

@@ -442,7 +442,7 @@ class DatabaseIntegrationTests(unittest.TestCase):
         manager = types.SimpleNamespace(is_ready=lambda role: True)
         outputs = [
             {"action": "replace", "proposed": "Mag Kräutertee", "category": "preference", "temporal": "permanent", "ttl_hours": None, "reason": "Präzisierung", "evidence": "Ich mag Kräutertee"},
-            {"action": "replace", "proposed": "Trinkt gerade Espresso", "category": "activity", "temporal": "current", "ttl_hours": 8, "reason": "Aktuelle Handlung", "evidence": "Ich trinke gerade einen Espresso"},
+            {"action": "replace", "proposed": "Trinkt gerade Espresso", "category": "activity", "temporal": "current", "ttl_hours": 1, "reason": "Aktuelle Handlung", "evidence": "Ich trinke gerade einen Espresso"},
             {"action": "keep"},
             {"action": "delete", "temporal": "past", "ttl_hours": None, "reason": "Widersprochen", "evidence": "ich mag keinen Kaffee"},
             {"action": "unlink", "reason": "Nicht zum Hobby passend"},

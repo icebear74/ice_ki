@@ -358,7 +358,8 @@ def _proposals(
             "\"relation_name\":\"Name oder leer\","
             "\"relation_type\":\"partner|friend|family|colleague|acquaintance|other oder leer\","
             "\"reason\":\"kurze Begründung\",\"evidence\":\"exaktes Zitat aus einer Nutzernachricht\"}. "
-            "Prüfe Kategorie UND Zeit: Eine gerade laufende Handlung ist activity/current mit ttl_hours=8, "
+            "Prüfe Kategorie UND Zeit: Eine gerade laufende Handlung ist activity/current. "
+            "Beim Espresso als Getränk gilt ttl_hours=1 als kurze, vorsichtige Erinnerungsfrist; "
             "z.B. 'Ich trinke gerade Espresso' -> 'Trinkt gerade Espresso'. "
             "Eine ausdrücklich allgemeine, dauerhafte Gewohnheit/Vorliebe wie 'Ich trinke Espresso' ist preference/permanent. "
             "Leite aus einem einmaligen Ereignis keine Gewohnheit ab. Hobbys und ausdrücklich gern ausgeübte Aktivitäten "
@@ -484,25 +485,34 @@ def _proposals(
             continue
         result = _validated_response(
             manager,
-            "Extrahiere höchstens drei ausdrücklich vom Benutzer über sich selbst genannte neue Fakten. "
+            "Extrahiere bis zu sechs ausdrücklich vom Benutzer über sich selbst genannte neue Fakten. "
             "Beachte jeden Satz, auch Aussagen innerhalb einer Frage. "
             "Dauerhafte Vorlieben und Hobbys als hobby oder preference speichern. "
-            "Eine gerade laufende Handlung als activity/current mit ttl_hours=8 speichern, "
+            "Eine gerade laufende Handlung als activity/current speichern. "
+            "Espresso trinken ist mit ttl_hours=1 eine kurze, vorübergehende Aktivität, "
             "'Ich trinke gerade einen Espresso' ergibt 'Trinkt gerade Espresso'. "
             "Eine ausdrücklich allgemeine Gewohnheit wie 'Ich trinke Espresso' ist preference/permanent. "
             "Keine Fakten über andere Personen, keine Vermutungen. "
             "Nicht erneut vorschlagen, was bereits dauerhaft gespeichert ist oder als Änderung vorgeschlagen wurde. "
-            "Gib nur ein JSON-Array zurück, z.B. [{\"content\":\"Mag Tee\","
-            "\"category\":\"preference\",\"temporal\":\"permanent\",\"ttl_hours\":null,"
-            "\"evidence\":\"Ich mag Tee\"}]; "
-            "wenn keine neuen Fakten vorhanden sind, gib [] aus. "
+            "Frage den Assistenten betreffende Fragen wie 'magst du das auch?' belegen keine Vorliebe des Benutzers. "
+            "Beispiel mit mehreren Fakten: 'Ich fahre gerne Achterbahn, meine Lieblingsbahnen sind Taron und Voltron, "
+            "ich trinke gerade Espresso – magst du den auch? – und ich wohne in Dinslaken nahe Duisburg.' "
+            "Extrahiere Hobby, beide Favoriten, Espresso als activity/current mit ttl_hours=1 und Wohnort Dinslaken. "
+            "Duisburg ist hier nur Ortskontext, keine weitere Erinnerung. "
+            "Gib nur ein JSON-Array mit Beleg pro Fakt zurück, z.B. [{\"content\":\"Fährt gerne Achterbahn\","
+            "\"category\":\"hobby\",\"temporal\":\"permanent\",\"ttl_hours\":null,"
+            "\"evidence\":\"Ich fahre gerne Achterbahn\"},"
+            "{\"content\":\"Trinkt gerade Espresso\",\"category\":\"activity\",\"temporal\":\"current\","
+            "\"ttl_hours\":1,\"evidence\":\"ich trinke gerade Espresso\"}]; "
+            "bei mehreren Fakten muss jeder einzeln und mit seinem genauen Beleg enthalten sein. "
+            "Wenn keine neuen Fakten vorhanden sind, gib [] aus. "
             f"\nBereits gespeicherte Fakten: {existing}"
             f"\nVorgeschlagene Änderungen: {json.dumps([row[5] for row in output if row[1] in {'add', 'replace'}], ensure_ascii=False)}"
             "\nNutzernachricht: " + json.dumps(message, ensure_ascii=False),
             lambda value: isinstance(value, list),
             "Das ausgewählte Modell hat eine ungültige Extraktion geliefert.",
         )
-        for item in result[:3]:
+        for item in result[:6]:
             if not isinstance(item, dict):
                 if warnings is not None:
                     warnings.append("Ein vorgeschlagener neuer Fakt hat ein ungültiges Format und wurde nicht übernommen.")
@@ -557,7 +567,7 @@ def _proposals(
         for fact, evidence in _explicit_current_drink_facts(message):
             if not _matches_existing_fact(fact, "activity", memories, output):
                 output.append(("user_memory", "add", None, None, "", fact, "activity", evidence, None,
-                               "Ausdrücklich genannte aktuelle Handlung", "current", 8, None, None))
+                               "Ausdrücklich genannte aktuelle Handlung", "current", 1, None, None))
         for fact, evidence in _explicit_favorite_facts(message):
             if len(fact) > 500 or len(evidence) > 1000:
                 continue

@@ -165,6 +165,19 @@ LOCATION FACTS:
 - A nearby city used only to clarify a place is not a separate user location or personal fact:
   "Das ist in der Nähe von Duisburg" after a residence statement is context, not a second residence.
 
+MIXED-MESSAGE EXAMPLE:
+Input: "Wusstest du, dass ich sehr gerne Achterbahn fahre? Meine Lieblingsachterbahnen sind Taron und Voltron. Ich trinke gerade einen Espresso – magst du den auch? Ich bin heute im Phantasialand und wohne in Dinslaken, das in der Nähe von Duisburg liegt. Meine Bekannte Andrea hat vier Brüder."
+Output:
+{"facts":[
+  {"subject":"user","content":"Fährt gerne Achterbahn","category":"hobby","importance":0.8,"temporal":"permanent","ttl":null},
+  {"subject":"user","content":"Lieblingsachterbahnen sind Taron und Voltron","category":"preference","importance":0.8,"temporal":"permanent","ttl":null},
+  {"subject":"user","content":"Trinkt gerade Espresso","category":"activity","importance":0.6,"temporal":"current","ttl":"1h"},
+  {"subject":"user","content":"Ist heute im Phantasialand","category":"location","importance":0.7,"temporal":"current","ttl":"24h"},
+  {"subject":"user","content":"Wohnt in Dinslaken","category":"location","importance":0.9,"temporal":"permanent","ttl":null},
+  {"subject":"andrea","relation_type":"acquaintance","content":"Andrea hat vier Brüder","category":"personal","importance":0.6,"temporal":"permanent","ttl":null}
+],"ambiguities":[]}
+The question "magst du den auch?" asks about the assistant, so it is NOT evidence that the user likes espresso. The explicit current drink is only a temporary activity. "In der Nähe von Duisburg" only clarifies the residence and is not another fact.
+
 AMBIGUITY: When a relation type is unclear (e.g. "meine Freundin" could be partner or friend), add an entry to "ambiguities".
 
 JSON schema:
@@ -269,10 +282,13 @@ You extract personal facts from the current user message. Return only JSON:
 {"facts":[{"subject":"user","content":"German third-person fact","category":"hobby|preference|personal|location|activity|mood","importance":0.8,"temporal":"permanent|current|past","ttl":null}],"ambiguities":[]}
 Extract EVERY explicitly stated fact, including each named favorite. Never invent facts.
 Hobbies, likes and favorites are permanent with ttl null, not moods.
-Current activities are temporary. Questions may contain personal facts.
+Current activities are temporary. For "Ich trinke gerade einen Espresso", use activity/current with ttl "1h"; do not infer a lasting preference. Same-day visits to a theme park use location/current with ttl "24h".
+Questions may contain personal facts, but questions directed at the assistant (e.g. "magst du das auch?") are not user preferences.
 For other people use their name as subject and include relation_type.
 Example input: "Wusstest du, dass ich gern Achterbahn fahre? Meine Lieblingsbahnen sind Taron und Voltron."
 Example output: {"facts":[{"subject":"user","content":"Fährt gerne Achterbahn","category":"hobby","importance":0.8,"temporal":"permanent","ttl":null},{"subject":"user","content":"Lieblingsachterbahnen sind Taron und Voltron","category":"preference","importance":0.8,"temporal":"permanent","ttl":null}],"ambiguities":[]}
+Mixed input: "Ich fahre gerne Achterbahn, meine Lieblingsbahnen sind Taron und Voltron, ich trinke gerade Espresso – magst du den auch? – und ich wohne in Dinslaken nahe Duisburg."
+Extract the hobby, the two named favorites, the current drink with ttl "1h", and the residence in Dinslaken. Do not infer that the user likes Espresso from the question to the assistant, and do not create a separate Duisburg location.
 If no facts are stated, return {"facts":[],"ambiguities":[]}.
 """
 
@@ -883,12 +899,12 @@ def extract_memories_sync(
                     "category": "activity",
                     "importance": 0.6,
                     "temporal": "current",
-                    "ttl": "8h",
+                    "ttl": "1h",
                 })
             else:
                 facts_raw.append({
                     "subject": "user", "content": content, "category": "activity",
-                    "importance": 0.6, "temporal": "current", "ttl": "8h",
+                    "importance": 0.6, "temporal": "current", "ttl": "1h",
                 })
         if not facts_raw and not ambiguities:
             logger.info(
