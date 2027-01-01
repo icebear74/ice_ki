@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 import sys
+import types
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
@@ -48,6 +49,38 @@ class MemoryExtractionTests(unittest.TestCase):
         manager.chat_completion.return_value = json.dumps({"facts": []})
         memory.extract_memories_sync("alice", "Wusstest du, dass ich gern Achterbahn fahre?", manager)
         manager.chat_completion.assert_called_once()
+
+    def test_explicit_coaster_hobby_is_saved_even_when_model_returns_no_facts(self):
+        manager = Mock()
+        manager.is_ready.return_value = True
+        manager.wait_until_ready.return_value = True
+        manager.chat_completion.return_value = json.dumps({"facts": []})
+        conn = MagicMock()
+        models_module = types.ModuleType("models")
+        models_module.ChatMessage = lambda role, content: types.SimpleNamespace(role=role, content=content)
+        connection_module = types.ModuleType("db.connection")
+        connection_module.get_connection = Mock(return_value=conn)
+        message = "Ich fahre sehr gerne Achterbahn. Wusstest du das?"
+
+        with patch.dict(sys.modules, {"models": models_module, "db.connection": connection_module}), \
+             patch.object(memory, "_upsert_fact", return_value=1) as upsert:
+            memory.extract_memories_sync("alice", message, manager)
+
+        fact = upsert.call_args.args[2]
+        self.assertEqual(fact["content"], "Fährt gerne Achterbahn")
+        self.assertEqual(fact["category"], "hobby")
+        self.assertEqual(fact["temporal"], "permanent")
+        self.assertIsNone(fact["ttl"])
+
+    def test_explicit_coaster_hobby_detection_ignores_hypotheticals(self):
+        self.assertEqual(
+            memory._explicit_coaster_hobby_facts("Wenn ich Achterbahn fahre, wird mir schlecht."),
+            [],
+        )
+        self.assertEqual(
+            memory._explicit_coaster_hobby_facts("Ich fahre nicht gerne Achterbahn."),
+            [],
+        )
 
     def test_cpu_retries_bad_mood_and_retains_explicit_favorites(self):
         manager = Mock(compact_memory_extraction=True)

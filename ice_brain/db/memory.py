@@ -362,6 +362,25 @@ def _explicit_favorite_facts(message: str) -> list[tuple[str, str]]:
     return results
 
 
+def _explicit_coaster_hobby_facts(message: str) -> list[str]:
+    """Capture a direct first-person statement that the user enjoys roller coasters."""
+    patterns = (
+        r"\bich\s+fahre\s+(?:(?:sehr|richtig|wirklich)\s+)?gerne\s+achterbahn(?:en)?\b",
+        r"\bachterbahn(?:en)?\s+fahre\s+ich\s+(?:(?:sehr|richtig|wirklich)\s+)?gerne\b",
+    )
+    facts = []
+    for pattern in patterns:
+        for match in re.finditer(pattern, message, re.IGNORECASE):
+            statement_start = message.rfind(".", 0, match.start()) + 1
+            statement_start = max(statement_start, message.rfind("!", 0, match.start()) + 1)
+            statement_start = max(statement_start, message.rfind("?", 0, match.start()) + 1)
+            prefix = message[statement_start:match.start()]
+            if re.search(r"\b(?:wenn|falls|ob|vielleicht|würde|wuerde|könnte|koennte|nicht)\b", prefix, re.IGNORECASE):
+                continue
+            facts.append("Fährt gerne Achterbahn")
+    return list(dict.fromkeys(facts))
+
+
 def _invalid_cpu_fact(fact: dict) -> bool:
     content = str(fact.get("content", ""))
     if "?" in content:
@@ -805,6 +824,29 @@ def extract_memories_sync(
                         "subject": "user", "content": content, "category": "preference",
                         "importance": 0.8, "temporal": "permanent", "ttl": None,
                     })
+        for content in _explicit_coaster_hobby_facts(user_message):
+            matched_fact = next(
+                (
+                    fact for fact in facts_raw
+                    if isinstance(fact, dict)
+                    and str(fact.get("subject", "user")).strip().lower() == "user"
+                    and re.search(r"\b(?:achterbahn|achterbahnen)\b", str(fact.get("content", "")), re.IGNORECASE)
+                ),
+                None,
+            )
+            if matched_fact:
+                matched_fact.update({
+                    "content": content,
+                    "category": "hobby",
+                    "importance": 0.8,
+                    "temporal": "permanent",
+                    "ttl": None,
+                })
+            else:
+                facts_raw.append({
+                    "subject": "user", "content": content, "category": "hobby",
+                    "importance": 0.8, "temporal": "permanent", "ttl": None,
+                })
         if not facts_raw and not ambiguities:
             logger.info(
                 "Memory extraction: no facts extracted for user %r. "
