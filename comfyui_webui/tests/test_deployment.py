@@ -74,9 +74,13 @@ class DeploymentPresetTests(unittest.TestCase):
                 catalog = json.loads((main.APP_DIR / "deploy" / "models.json").read_text())
                 self.assertEqual([m["checkpoint"] for m in seeded], [m["filename"] for m in catalog["checkpoints"]])
                 self.assertTrue(all(m["ollama_model"] == catalog["ollama_model"] for m in seeded))
-                path.write_text('[{"name":"existing"}]')
                 main._seed_deployment_mappings()
-                self.assertEqual(json.loads(path.read_text()), [{"name": "existing"}])
+                self.assertEqual(json.loads(path.read_text()), seeded)
+                path.write_text('[{"name":"existing","display_name":"Keep my preset"}]')
+                main._seed_deployment_mappings()
+                persisted = json.loads(path.read_text())
+                self.assertEqual(persisted[0], {"name": "existing", "display_name": "Keep my preset"})
+                self.assertEqual(len(persisted), len(catalog["checkpoints"]) + 1)
 
 
 class OllamaSetupTests(unittest.TestCase):

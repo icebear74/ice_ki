@@ -94,10 +94,16 @@ spec:
           volumeMounts:
             - name: models
               mountPath: /opt/ComfyUI/models
+            - name: comfyui-input
+              mountPath: /opt/ComfyUI/input
       volumes:
         - name: models
           hostPath:
             path: /mnt/data/comfyui_models
+            type: Directory
+        - name: comfyui-input
+          hostPath:
+            path: /mnt/data/comfyui_models/input
             type: Directory
 ---
 apiVersion: v1
@@ -251,6 +257,8 @@ spec:
           env:
             - name: COMFYUI_BASE_URL
               value: http://comfyui:8188
+            - name: COMFYUI_INPUT_DIR
+              value: /comfyui-input
             - name: OLLAMA_BASE_URL
               value: http://ollama:11434
             - name: OLLAMA_CPU_THREADS
@@ -280,10 +288,16 @@ spec:
           volumeMounts:
             - name: webui-data
               mountPath: /app/data
+            - name: comfyui-input
+              mountPath: /comfyui-input
       volumes:
         - name: webui-data
           hostPath:
             path: /mnt/data/comfyui_webui
+            type: Directory
+        - name: comfyui-input
+          hostPath:
+            path: /mnt/data/comfyui_models/input
             type: Directory
 ---
 apiVersion: v1

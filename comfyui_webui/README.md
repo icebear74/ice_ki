@@ -14,7 +14,34 @@ als separaten CPU-Dienst und lädt die Checkpoints herunter. Auf einem neuen
 Datenverzeichnis stehen danach die Vorlagen **Juggernaut XIII Ragnarok** und
 **RealVisXL V5.0** ohne Workflow-Import zur Auswahl. Standardmäßig prüft das
 Skript anschließend die Übersetzung und erzeugt mit **beiden** Modellen je ein
-1024×1024-Testbild mit zwei Steps. Das ist ein Funktionstest, keine Qualitätsbewertung.
+1024×1024-Testbild mit zwei Steps. Das ist ein Funktionstest, keine
+Qualitätsbewertung.
+
+### Vorhandene Bilder bearbeiten
+
+Im Generieren-Tab kann ein PNG-, JPG- oder WebP-Bild ausgewählt und mit einem
+deutschen Änderungsprompt bearbeitet werden. Der Browser richtet das Bild auf
+maximal 1024 Pixel Kantenlänge aus; die UI wählt wie bei Text-zu-Bild das
+Checkpoint-Mapping. Die Eingriffsstärke steuert ComfyUIs SDXL-Img2Img-Ablauf
+(`LoadImage` → `VAEEncode` → `KSampler` → `VAEDecode`); geringer Wert erhält
+mehr vom Ausgangsbild, hoher Wert lässt mehr neu erzeugen. Das gesamte Bild
+wird bearbeitet. Masken/Inpainting sind noch nicht Teil dieser Funktion.
+
+Die Bearbeitung nutzt Juggernaut XIII Ragnarok oder RealVisXL V5.0; ein
+separates großes Bild-Edit-Modell ist nicht nötig. Beide sind SDXL-Checkpoints
+und werden auch für Text-zu-Bild verwendet. Quellen:
+[Juggernaut XIII Ragnarok](https://huggingface.co/Kandoo/Juggernaut-XL-Ragnarok),
+[RealVisXL V5.0](https://huggingface.co/SG161222/RealVisXL_V5.0).
+RealVisXL beschreibt selbst, dass es SFW- und NSFW-Bilder erzeugen kann.
+Die Anwendung fügt keinen zusätzlichen Inhaltsfilter hinzu; Modellverhalten
+und jeweilige Lizenzbedingungen gelten weiterhin.
+
+Das Eingabebild wird auf dem Server nicht dauerhaft archiviert. Es wird
+vorübergehend zwischen WebUI und ComfyUI geteilt und nach Abschluss des
+Auftrags gelöscht. Bei einem abgebrochenen Auftrag wird es beim nächsten
+WebUI-Start entfernt, wenn es älter als sieben Tage ist. Erforderlich ist daher
+das gemeinsame Verzeichnis `/mnt/data/comfyui_models/input`, das das
+Deploy-Skript in beide Container einbindet.
 
 Voraussetzungen auf dem **Kubernetes-GPU-Node**:
 

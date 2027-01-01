@@ -82,7 +82,7 @@ for service in services:
             sys.exit("NodePort 30863 ist bereits belegt: %s/%s" % (meta["namespace"], meta["name"]))
 '
 
-for dir in "$model_dir" "$model_dir/checkpoints" "$model_dir/ollama" "$data_dir"; do
+for dir in "$model_dir" "$model_dir/checkpoints" "$model_dir/ollama" "$model_dir/input" "$data_dir"; do
   if [[ -L "$dir" ]]; then
     echo "$dir darf kein symbolischer Link sein." >&2
     exit 1

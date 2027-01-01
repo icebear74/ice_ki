@@ -85,6 +85,20 @@
           <small id="mappingNote" class="hint">W&auml;hle eine Vorlage &ndash; Modell und Einstellungen werden daraus geladen.</small>
         </section>
 
+        <section class="card" id="imageEditCard">
+          <h3 style="margin-top:0">Vorhandenes Bild ver&auml;ndern</h3>
+          <p class="hint">Lade ein PNG, JPG oder WebP hoch. Das Bild bleibt auf deinem Server und wird nach dem Auftrag wieder entfernt. SDXL bearbeitet das ganze Bild anhand deines Prompts.</p>
+          <label for="editImageInput">Ausgangsbild</label>
+          <input id="editImageInput" type="file" accept="image/png,image/jpeg,image/webp" />
+          <img id="editImagePreview" class="edit-image-preview hidden" alt="Vorschau des hochgeladenen Bildes" />
+          <label for="editPromptDe">Was soll ver&auml;ndert werden?</label>
+          <textarea id="editPromptDe" rows="3" maxlength="4000" placeholder="z. B. Aendere das Wetter zu einem sonnigen Herbsttag, erhalte Motiv und Bildausschnitt"></textarea>
+          <label for="editStrength">Eingriffsst&auml;rke: <span id="editStrengthValue">0,55</span></label>
+          <input id="editStrength" type="range" min="0.05" max="0.95" step="0.05" value="0.55" />
+          <small class="hint">Niedrig = Bild bleibt n&auml;her am Original. Hoch = st&auml;rkere Ver&auml;nderung. Das Modell folgt dem Prompt nicht immer exakt.</small>
+          <button id="editImageBtn" type="button" disabled style="margin-top:0.75rem">Bild ver&auml;ndern</button>
+        </section>
+
         <!-- Seed (sichtbar für alle Benutzer) -->
         <section class="card">
           <label for="genSeed">Seed</label>

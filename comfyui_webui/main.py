@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import shutil
+import tempfile
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,7 +17,7 @@ from urllib.parse import urlencode
 
 import httpx
 import websockets
-from fastapi import Cookie, Depends, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import Cookie, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -72,6 +73,9 @@ OLLAMA_CPU_THREADS = int(os.getenv("OLLAMA_CPU_THREADS", "14"))
 # Optional: absolute path to ComfyUI's output folder (e.g. /home/user/ComfyUI/output).
 # When set, generated images are deleted from ComfyUI after being saved to the local gallery.
 COMFYUI_OUTPUT_DIR = os.getenv("COMFYUI_OUTPUT_DIR", "").strip()
+COMFYUI_INPUT_DIR = os.getenv("COMFYUI_INPUT_DIR", "").strip()
+MAX_EDIT_IMAGE_BYTES = 20 * 1024 * 1024
+MAX_EDIT_IMAGE_EDGE = 1024
 
 GALLERY_DIR = DATA_DIR / "gallery"
 
@@ -131,6 +135,7 @@ class GenerateRequest(BaseModel):
     sampler: str = "euler"
     scheduler: str = "normal"
     image_count: int = 1
+    denoise_strength: float | None = None
 
 
 app = FastAPI(title="ComfyUI Ollama WebUI", version="0.1.0")
@@ -143,12 +148,15 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 # ---------------------------------------------------------------------------
 _SESSION_COOKIE = "ki_session"
 _sessions: dict[str, dict[str, str]] = {}
+_edit_cleanup_tasks: set[asyncio.Task[None]] = set()
 
 
 def _seed_deployment_mappings() -> None:
-    if os.getenv("COMFYUI_DEPLOY_PRESETS") != "1" or _mappings.MAPPINGS_FILE.exists():
+    if os.getenv("COMFYUI_DEPLOY_PRESETS") != "1":
         return
     catalog = json.loads((APP_DIR / "deploy" / "models.json").read_text(encoding="utf-8"))
+    existing = _mappings.get_all_mappings()
+    existing_names = {mapping.get("name") for mapping in existing}
     now = datetime.now(timezone.utc).isoformat()
     records = [
         {
@@ -170,8 +178,10 @@ def _seed_deployment_mappings() -> None:
             "updated_at": now,
         }
         for model in catalog["checkpoints"]
+        if model["name"] not in existing_names
     ]
-    _mappings.save_mappings(records)
+    if records:
+        _mappings.save_mappings([*existing, *records])
 
 
 @app.on_event("startup")
@@ -179,6 +189,7 @@ async def _startup() -> None:
     """Bootstrap admin account and seed example templates on first run."""
     _setup_file_logging()
     _gen_logger.info("=== ComfyUI WebUI gestartet ===")
+    _cleanup_stale_edit_uploads()
     bootstrap_credential = _auth.bootstrap_admin()
     if bootstrap_credential:
         # Print the one-time bootstrap credential to stdout only.
@@ -1019,6 +1030,211 @@ async def get_comfy_samplers(
     return {"samplers": samplers, "schedulers": schedulers}
 
 
+def _edit_image_dimensions(content: bytes) -> tuple[int, int]:
+    if len(content) < 24 or content[:8] != b"\x89PNG\r\n\x1a\n" or content[12:16] != b"IHDR":
+        raise ValueError("Bitte ein gueltiges PNG-Bild hochladen.")
+    width = int.from_bytes(content[16:20], "big")
+    height = int.from_bytes(content[20:24], "big")
+    if (
+        width < 64 or height < 64
+        or width > MAX_EDIT_IMAGE_EDGE or height > MAX_EDIT_IMAGE_EDGE
+        or width % 8 != 0 or height % 8 != 0
+    ):
+        raise ValueError(
+            f"Das Bild muss zwischen 64 und {MAX_EDIT_IMAGE_EDGE} Pixel pro Seite "
+            "gross sein; beide Abmessungen muessen durch 8 teilbar sein."
+        )
+    return width, height
+
+
+def _build_img2img_workflow(
+    *,
+    image_name: str,
+    checkpoint: str,
+    translated_prompt: str,
+    translated_negative_prompt: str,
+    seed: int,
+    steps: int,
+    cfg: float,
+    sampler: str,
+    scheduler: str,
+    denoise_strength: float,
+) -> dict[str, dict[str, Any]]:
+    if Path(image_name).name != image_name or not image_name.startswith("iceki-edit-") or not image_name.endswith(".png"):
+        raise ValueError("Ungueltiger hochgeladener Bildname.")
+    if checkpoint.startswith("[unet] "):
+        raise ValueError("Bildbearbeitung benoetigt einen SDXL-Checkpoint, kein UNet-Modell.")
+    return {
+        "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": checkpoint}},
+        "2": {"class_type": "LoadImage", "inputs": {"image": image_name}},
+        "3": {
+            "class_type": "VAEEncode",
+            "inputs": {"pixels": ["2", 0], "vae": ["1", 2]},
+        },
+        "4": {
+            "class_type": "CLIPTextEncode",
+            "inputs": {"text": translated_prompt, "clip": ["1", 1]},
+        },
+        "5": {
+            "class_type": "CLIPTextEncode",
+            "inputs": {"text": translated_negative_prompt, "clip": ["1", 1]},
+        },
+        "6": {
+            "class_type": "KSampler",
+            "inputs": {
+                "seed": seed,
+                "steps": max(1, min(steps, 200)),
+                "cfg": max(0.0, min(cfg, 30.0)),
+                "sampler_name": sampler,
+                "scheduler": scheduler,
+                "denoise": max(0.05, min(denoise_strength, 0.95)),
+                "model": ["1", 0],
+                "positive": ["4", 0],
+                "negative": ["5", 0],
+                "latent_image": ["3", 0],
+            },
+        },
+        "7": {
+            "class_type": "VAEDecode",
+            "inputs": {"samples": ["6", 0], "vae": ["1", 2]},
+        },
+        "8": {
+            "class_type": "SaveImage",
+            "inputs": {"filename_prefix": "iceki_edit", "images": ["7", 0]},
+        },
+    }
+
+
+def _edit_upload_path(image_name: str) -> Path:
+    if not COMFYUI_INPUT_DIR:
+        raise HTTPException(status_code=503, detail="Bildbearbeitung ist nicht konfiguriert.")
+    if Path(image_name).name != image_name or not re.fullmatch(r"iceki-edit-[a-f0-9]{32}\.png", image_name):
+        raise ValueError("Ungueltiger Bildname.")
+    input_dir = Path(COMFYUI_INPUT_DIR).resolve()
+    path = (input_dir / image_name).resolve()
+    if path.parent != input_dir:
+        raise ValueError("Ungueltiger Bildpfad.")
+    return path
+
+
+def _delete_edit_upload(image_name: str) -> None:
+    try:
+        path = _edit_upload_path(image_name)
+        path.unlink(missing_ok=True)
+    except (OSError, ValueError, HTTPException) as exc:
+        _gen_logger.warning("EDIT_UPLOAD_CLEANUP_ERROR image=%r error=%s", image_name, exc)
+
+
+def _cleanup_stale_edit_uploads() -> None:
+    if not COMFYUI_INPUT_DIR:
+        return
+    input_dir = Path(COMFYUI_INPUT_DIR)
+    try:
+        cutoff = datetime.now(timezone.utc).timestamp() - 7 * 24 * 60 * 60
+        stale_files = [
+            *input_dir.glob("iceki-edit-*.png"),
+            *input_dir.glob(".iceki-edit-*.part"),
+        ]
+        for path in stale_files:
+            if path.is_file() and not path.is_symlink() and path.stat().st_mtime < cutoff:
+                path.unlink()
+    except OSError as exc:
+        logger.warning("Could not clean stale image-edit uploads: %s", exc)
+
+
+async def _cleanup_edit_upload_after_job(prompt_id: str, image_name: str) -> None:
+    deadline = asyncio.get_running_loop().time() + 8 * 60 * 60
+    while asyncio.get_running_loop().time() < deadline:
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                response = await client.get(f"{COMFYUI_BASE_URL}/history/{prompt_id}")
+            response.raise_for_status()
+            if response.json().get(prompt_id):
+                _delete_edit_upload(image_name)
+                return
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError) as exc:
+            _gen_logger.warning("EDIT_UPLOAD_STATUS_ERROR prompt_id=%s error=%s", prompt_id, exc)
+        await asyncio.sleep(10)
+    _gen_logger.error("EDIT_UPLOAD_NOT_CLEANED prompt_id=%s image=%s job did not finish in time", prompt_id, image_name)
+
+
+async def _queue_workflow(
+    workflow: dict[str, dict[str, Any]],
+    payload: GenerateRequest,
+    session: dict[str, str],
+    translated_prompt: str,
+    translated_negative_prompt: str,
+    actual_seed: int,
+    req_id: str,
+    *,
+    edit_upload: str | None = None,
+) -> dict[str, Any]:
+    client_id = f"comfyui-webui-{uuid.uuid4()}"
+    _gen_logger.debug(
+        "PROMPT_JSON id=%s client_id=%s payload=%s",
+        req_id,
+        client_id,
+        json.dumps(workflow, ensure_ascii=False)[:2000],
+    )
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            response = await client.post(
+                f"{COMFYUI_BASE_URL}/prompt",
+                json={"prompt": workflow, "client_id": client_id},
+            )
+        if not response.is_success:
+            try:
+                body = response.json()
+                comfy_error = (
+                    body.get("error", {}).get("message")
+                    or body.get("error")
+                    or body.get("detail")
+                    or str(body)
+                )
+            except Exception:
+                comfy_error = response.text[:500] or f"HTTP {response.status_code}"
+            _gen_logger.error(
+                "COMFYUI_REJECT id=%s status=%d error=%r",
+                req_id, response.status_code, comfy_error,
+            )
+            raise HTTPException(
+                status_code=502,
+                detail=f"ComfyUI-Fehler ({response.status_code}): {comfy_error}",
+            )
+        prompt_id = response.json().get("prompt_id")
+        if not prompt_id:
+            raise HTTPException(status_code=502, detail="ComfyUI hat keine prompt_id zurueckgegeben.")
+        _gen_logger.info("QUEUED id=%s prompt_id=%s", req_id, prompt_id)
+    except HTTPException:
+        if edit_upload:
+            _delete_edit_upload(edit_upload)
+        raise
+    except httpx.HTTPError as exc:
+        if edit_upload:
+            _delete_edit_upload(edit_upload)
+        _gen_logger.error("COMFYUI_UNREACHABLE id=%s error=%r", req_id, str(exc))
+        raise HTTPException(status_code=502, detail=f"ComfyUI nicht erreichbar: {exc}") from exc
+
+    _pending_generations[prompt_id] = {
+        "username": session["username"],
+        "payload": payload,
+        "actual_seed": actual_seed,
+        "translated_prompt": translated_prompt,
+        "translated_negative_prompt": translated_negative_prompt,
+    }
+    if edit_upload:
+        task = asyncio.create_task(_cleanup_edit_upload_after_job(prompt_id, edit_upload))
+        _edit_cleanup_tasks.add(task)
+        task.add_done_callback(_edit_cleanup_tasks.discard)
+    return {
+        "translated_prompt": translated_prompt,
+        "translated_negative_prompt": translated_negative_prompt,
+        "prompt_id": prompt_id,
+        "client_id": client_id,
+        "actual_seed": actual_seed,
+    }
+
+
 @app.post("/api/generate")
 async def generate_images(
     payload: GenerateRequest,
@@ -1069,66 +1285,131 @@ async def generate_images(
         _gen_logger.error("BUILD_WORKFLOW_ERROR id=%s error=%r", req_id, str(exc))
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    client_id = f"comfyui-webui-{uuid.uuid4()}"
-    _gen_logger.debug(
-        "PROMPT_JSON id=%s client_id=%s payload=%s",
+    return await _queue_workflow(
+        workflow,
+        payload,
+        session,
+        translated_prompt,
+        translated_negative or "",
+        actual_seed,
         req_id,
-        client_id,
-        json.dumps(workflow, ensure_ascii=False)[:2000],
     )
 
+
+@app.post("/api/edit-image")
+async def edit_image(
+    image: UploadFile = File(...),
+    prompt_de: str = Form(min_length=1, max_length=4000),
+    checkpoint: str = Form(min_length=1),
+    ollama_model: str = Form(min_length=1),
+    negative_prompt: str = Form(default="", max_length=2000),
+    steps: int = Form(default=30, ge=1, le=200),
+    cfg: float = Form(default=5.0, ge=0.0, le=30.0),
+    seed: int = Form(default=-1, ge=-1, le=2**63 - 1),
+    sampler: str = Form(default="dpmpp_2m", min_length=1, max_length=64),
+    scheduler: str = Form(default="karras", min_length=1, max_length=64),
+    denoise_strength: float = Form(default=0.55, ge=0.05, le=0.95),
+    session: dict[str, str] = Depends(require_user),
+) -> dict[str, Any]:
+    if not COMFYUI_INPUT_DIR:
+        raise HTTPException(status_code=503, detail="Bildbearbeitung ist nicht konfiguriert.")
+    if not checkpoint or checkpoint.startswith("[unet] "):
+        raise HTTPException(status_code=400, detail="Bitte ein SDXL-Checkpoint-Modell auswaehlen.")
+    if image.content_type != "image/png":
+        raise HTTPException(status_code=415, detail="Das Bild muss als PNG hochgeladen werden.")
+
+    content = await image.read(MAX_EDIT_IMAGE_BYTES + 1)
+    if len(content) > MAX_EDIT_IMAGE_BYTES:
+        raise HTTPException(status_code=413, detail="Das hochgeladene PNG ist groesser als 20 MiB.")
     try:
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            response = await client.post(
-                f"{COMFYUI_BASE_URL}/prompt",
-                json={"prompt": workflow, "client_id": client_id},
-            )
-        if not response.is_success:
-            # Capture ComfyUI's error body so the user sees the real validation message
-            try:
-                body = response.json()
-                comfy_error = (
-                    body.get("error", {}).get("message")
-                    or body.get("error")
-                    or body.get("detail")
-                    or str(body)
-                )
-            except Exception:
-                comfy_error = response.text[:500] or f"HTTP {response.status_code}"
-            _gen_logger.error(
-                "COMFYUI_REJECT id=%s status=%d error=%r",
-                req_id, response.status_code, comfy_error,
-            )
-            raise HTTPException(
-                status_code=502,
-                detail=f"ComfyUI-Fehler ({response.status_code}): {comfy_error}",
-            )
-        prompt_id = response.json().get("prompt_id")
-        if not prompt_id:
-            raise HTTPException(status_code=502, detail="ComfyUI hat keine prompt_id zurückgegeben.")
-        _gen_logger.info("QUEUED id=%s prompt_id=%s", req_id, prompt_id)
-    except HTTPException:
-        raise
-    except httpx.HTTPError as exc:
-        _gen_logger.error("COMFYUI_UNREACHABLE id=%s error=%r", req_id, str(exc))
-        raise HTTPException(status_code=502, detail=f"ComfyUI nicht erreichbar: {exc}") from exc
+        width, height = _edit_image_dimensions(content)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    # Store payload for gallery saving in the SSE progress handler
-    _pending_generations[prompt_id] = {
-        "username": session["username"],
-        "payload": payload,
-        "actual_seed": actual_seed,
-        "translated_prompt": translated_prompt,
-        "translated_negative_prompt": translated_negative or "",
-    }
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            response = await client.get(f"{COMFYUI_BASE_URL}/object_info/CheckpointLoaderSimple")
+        response.raise_for_status()
+        available = _extract_object_info_names(response.json(), "CheckpointLoaderSimple", "ckpt_name")
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError) as exc:
+        raise HTTPException(status_code=502, detail=f"ComfyUI-Modellliste nicht erreichbar: {exc}") from exc
+    if checkpoint not in available:
+        raise HTTPException(status_code=400, detail="Das ausgewaehlte Checkpoint-Modell ist in ComfyUI nicht verfuegbar.")
+    if sampler not in _DEFAULT_SAMPLERS or scheduler not in _DEFAULT_SCHEDULERS:
+        raise HTTPException(status_code=400, detail="Sampler oder Scheduler ist nicht unterstuetzt.")
 
-    return {
-        "translated_prompt": translated_prompt,
-        "translated_negative_prompt": translated_negative or "",
-        "prompt_id": prompt_id,
-        "client_id": client_id,
-        "actual_seed": actual_seed,
-    }
+    image_name = f"iceki-edit-{uuid.uuid4().hex}.png"
+    image_path = _edit_upload_path(image_name)
+    image_path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=image_path.parent, prefix=".iceki-edit-", suffix=".part", delete=False
+        ) as temp:
+            temp_path = Path(temp.name)
+            temp.write(content)
+        os.replace(temp_path, image_path)
+    except OSError as exc:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=500, detail=f"Hochgeladenes Bild konnte nicht gespeichert werden: {exc}") from exc
+
+    payload = GenerateRequest(
+        prompt_de=prompt_de,
+        negative_prompt=negative_prompt,
+        ollama_model=ollama_model,
+        checkpoint=checkpoint,
+        workflow_template="image_to_image",
+        steps=steps,
+        cfg=cfg,
+        seed=seed,
+        width=width,
+        height=height,
+        sampler=sampler,
+        scheduler=scheduler,
+        image_count=1,
+        denoise_strength=denoise_strength,
+    )
+    req_id = uuid.uuid4().hex[:8]
+    queued = False
+    try:
+        translated_prompt = await _translate_german_to_english(prompt_de, ollama_model)
+        translated_negative = (
+            await _translate_german_to_english(negative_prompt, ollama_model)
+            if negative_prompt else ""
+        )
+        actual_seed = seed if seed >= 0 else int.from_bytes(os.urandom(4), "big")
+        workflow = _build_img2img_workflow(
+            image_name=image_name,
+            checkpoint=checkpoint,
+            translated_prompt=translated_prompt,
+            translated_negative_prompt=translated_negative,
+            seed=actual_seed,
+            steps=steps,
+            cfg=cfg,
+            sampler=sampler,
+            scheduler=scheduler,
+            denoise_strength=denoise_strength,
+        )
+        result = await _queue_workflow(
+            workflow,
+            payload,
+            session,
+            translated_prompt,
+            translated_negative,
+            actual_seed,
+            req_id,
+            edit_upload=image_name,
+        )
+        queued = True
+    finally:
+        if not queued:
+            _delete_edit_upload(image_name)
+    _gen_logger.info(
+        "IMAGE_EDIT_QUEUED id=%s prompt_id=%s model=%s denoise=%.2f dimensions=%dx%d",
+        req_id, result["prompt_id"], checkpoint, denoise_strength, width, height,
+    )
+    return result
 
 
 @app.get("/api/comfy/progress/{prompt_id}")
@@ -1280,6 +1561,7 @@ async def comfy_progress_sse(
                                         "sampler": p.sampler,
                                         "scheduler": p.scheduler,
                                         "image_count": p.image_count,
+                                        "denoise_strength": p.denoise_strength,
                                         "username": username,
                                     })
 

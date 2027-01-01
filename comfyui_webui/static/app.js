@@ -17,6 +17,8 @@ const state = {
   testRunPollTimer: null, // setInterval handle for test run polling
   activeTemplateDefaults: null, // workflow_defaults from the selected template (or null)
   activeTemplateName: null,     // display name of the active imported template
+  editImage: null,
+  editImageUrl: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -25,9 +27,11 @@ const $ = (id) => document.getElementById(id);
 // Generic API helper
 // ---------------------------------------------------------------------------
 async function api(path, options = {}) {
+  const headers = { ...(options.headers || {}) };
+  if (!(options.body instanceof FormData)) headers["Content-Type"] = "application/json";
   const response = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
     ...options,
+    headers,
   });
   if (!response.ok) {
     if (response.status === 401) {
@@ -131,6 +135,7 @@ async function doLogout() {
     try { sessionStorage.removeItem(`pendingJob_${state.currentUser.username}`); } catch {}
     try { sessionStorage.removeItem(`lastImages_${state.currentUser.username}`); } catch {}
   }
+  clearEditImage();
   state.currentUser = null;
   showLogin();
 }
@@ -169,6 +174,7 @@ function setStatus(message, isError = false) {
 function setButtons(disabled) {
   $("generateBtn").disabled = disabled;
   $("translateBtn").disabled = disabled;
+  $("editImageBtn").disabled = disabled || !state.editImage;
 }
 
 function showProgress(visible) {
@@ -777,6 +783,94 @@ async function generateImages() {
     setButtons(false);
     showProgress(false);
     throw err;
+  }
+}
+
+function clearEditImage() {
+  state.editImage = null;
+  if (state.editImageUrl) URL.revokeObjectURL(state.editImageUrl);
+  state.editImageUrl = null;
+  $("editImageInput").value = "";
+  $("editImagePreview").removeAttribute("src");
+  $("editImagePreview").classList.add("hidden");
+  $("editImageBtn").disabled = true;
+}
+
+async function prepareEditImage(file) {
+  const maxBytes = 20 * 1024 * 1024;
+  if (!file) return;
+  if (file.size > maxBytes) throw new Error("Die Bilddatei ist groesser als 20 MiB.");
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    throw new Error("Die Bilddatei konnte nicht gelesen werden.");
+  }
+  try {
+    const scale = Math.min(1, 1024 / Math.max(bitmap.width, bitmap.height));
+    const width = Math.floor(bitmap.width * scale / 8) * 8;
+    const height = Math.floor(bitmap.height * scale / 8) * 8;
+    if (width < 64 || height < 64) {
+      throw new Error("Das Bild muss mindestens 64 Pixel breit und hoch sein.");
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d", { alpha: false });
+    if (!context) throw new Error("Bildbearbeitung im Browser wird nicht unterstuetzt.");
+    context.drawImage(bitmap, 0, 0, width, height);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+    if (!blob) throw new Error("Das Bild konnte nicht fuer die Bearbeitung vorbereitet werden.");
+    if (blob.size > maxBytes) throw new Error("Das vorbereitete Bild ist groesser als 20 MiB.");
+    state.editImage = new File([blob], "edit-source.png", { type: "image/png" });
+    if (state.editImageUrl) URL.revokeObjectURL(state.editImageUrl);
+    state.editImageUrl = URL.createObjectURL(blob);
+    $("editImagePreview").src = state.editImageUrl;
+    $("editImagePreview").classList.remove("hidden");
+    $("editImageBtn").disabled = false;
+    setStatus(`Bild bereit (${width} × ${height} Pixel).`);
+  } finally {
+    bitmap.close();
+  }
+}
+
+async function submitImageEdit() {
+  const mapping = getActiveMapping();
+  if (!mapping) throw new Error("Bitte zuerst ein Modell auswaehlen.");
+  if (!state.editImage) throw new Error("Bitte zuerst ein Ausgangsbild auswaehlen.");
+  const prompt = $("editPromptDe").value.trim();
+  if (!prompt) throw new Error("Bitte beschreiben, was am Bild geaendert werden soll.");
+  if (!mapping.checkpoint || mapping.checkpoint.startsWith("[unet] ")) {
+    throw new Error("Das gewaehlte Modell ist kein passender SDXL-Checkpoint.");
+  }
+  if (!mapping.ollama_model) throw new Error("Das gewaehlte Modell hat kein Uebersetzungsmodell konfiguriert.");
+
+  const payload = collectPayload();
+  const form = new FormData();
+  form.append("image", state.editImage);
+  form.append("prompt_de", prompt);
+  form.append("negative_prompt", $("negativePrompt").value.trim());
+  form.append("checkpoint", mapping.checkpoint);
+  form.append("ollama_model", mapping.ollama_model);
+  form.append("steps", String(payload.steps));
+  form.append("cfg", String(payload.cfg));
+  form.append("seed", String(payload.seed));
+  form.append("sampler", payload.sampler);
+  form.append("scheduler", payload.scheduler);
+  form.append("denoise_strength", $("editStrength").value);
+
+  setButtons(true);
+  showProgress(false);
+  try {
+    setStatus("Uebersetze Aenderungswunsch und starte Bildbearbeitung …");
+    const result = await api("/api/edit-image", { method: "POST", body: form });
+    if (result.actual_seed != null) $("genSeed").value = result.actual_seed;
+    savePendingJob(result.prompt_id, result.client_id);
+    await connectToProgress(result.prompt_id, result.client_id);
+  } catch (error) {
+    setButtons(false);
+    showProgress(false);
+    throw error;
   }
 }
 
@@ -2195,6 +2289,34 @@ $("translateBtn").addEventListener("click", async () => {
 $("generateBtn").addEventListener("click", async () => {
   try {
     await generateImages();
+  } catch (error) {
+    setStatus(error.message, true);
+  }
+});
+$("editImageInput").addEventListener("change", async (event) => {
+  state.editImage = null;
+  $("editImageBtn").disabled = true;
+  if (state.editImageUrl) {
+    URL.revokeObjectURL(state.editImageUrl);
+    state.editImageUrl = null;
+  }
+  $("editImagePreview").removeAttribute("src");
+  $("editImagePreview").classList.add("hidden");
+  try {
+    await prepareEditImage(event.target.files[0]);
+  } catch (error) {
+    setStatus(error.message, true);
+  }
+});
+$("editStrength").addEventListener("input", (event) => {
+  $("editStrengthValue").textContent = Number(event.target.value).toLocaleString("de-DE", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+});
+$("editImageBtn").addEventListener("click", async () => {
+  try {
+    await submitImageEdit();
   } catch (error) {
     setStatus(error.message, true);
   }
