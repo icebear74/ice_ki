@@ -72,6 +72,29 @@ def _lumina_unet_workflow(*, use_zero_out_negative: bool = False) -> dict[str, d
 
 
 class BuildWorkflowTests(unittest.TestCase):
+    def test_missing_imported_template_does_not_fall_back_to_default(self) -> None:
+        payload = webui_main.GenerateRequest(
+            prompt_de="x", ollama_model="m", workflow_template="missing",
+        )
+        with patch.object(webui_main._registry, "get_template", return_value=None):
+            with self.assertRaisesRegex(ValueError, "keine ausführbare Template-Datei"):
+                webui_main._build_workflow(payload, "prompt", "")
+
+    def test_checkpoint_cannot_be_loaded_into_unet_workflow(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            template_dir = Path(tmp)
+            (template_dir / "lumina.json").write_text(json.dumps(_lumina_unet_workflow()), encoding="utf-8")
+            payload = webui_main.GenerateRequest(
+                prompt_de="x", ollama_model="m", workflow_template="lumina",
+                checkpoint="wrong_checkpoint.safetensors",
+            )
+            with (
+                patch.object(webui_main._registry, "TEMPLATES_DIR", template_dir),
+                patch.object(webui_main._registry, "get_template", return_value={"filename": "lumina.json"}),
+            ):
+                with self.assertRaisesRegex(ValueError, "Checkpoint"):
+                    webui_main._build_workflow(payload, "prompt", "")
+
     def test_default_template_applies_full_overrides(self) -> None:
         payload = webui_main.GenerateRequest(
             prompt_de="x",

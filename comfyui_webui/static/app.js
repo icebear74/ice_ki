@@ -881,7 +881,8 @@ function populateCheckpointSelect(currentValue) {
   if (prevValue && !found) {
     const opt = document.createElement("option");
     opt.value = prevValue;
-    opt.textContent = `${prevValue} (nicht verfügbar)`;
+    opt.textContent = `${prevValue} (nicht verfügbar oder nicht kompatibel)`;
+    opt.disabled = true;
     sel.insertBefore(opt, sel.children[1] || null);
   }
   sel.value = prevValue || "";
@@ -991,6 +992,7 @@ function _updateMappingFormTemplateHint(templateName) {
     ? `⚙ Workflow-Standards: ${parts.join(", ")}`
     : "Workflow-Standards konnten nicht extrahiert werden.";
 }
+function openMappingForm(editName) {
   const form = $("addMappingForm");
   form.classList.remove("hidden");
   populateMappingFormSelects();
@@ -1042,6 +1044,10 @@ async function saveMapping() {
   const name = $("newMapName").value.trim();
   if (!display || !name) {
     alert("Bitte Name und Anzeigename angeben.");
+    return;
+  }
+  if ($("newMapCheckpoint").selectedOptions[0]?.disabled) {
+    alert("Das ausgewählte Modell ist nicht verfügbar oder mit diesem Workflow nicht kompatibel. Bitte ein anderes Modell auswählen.");
     return;
   }
   const body = {

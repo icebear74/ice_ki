@@ -68,6 +68,7 @@ def _setup_file_logging() -> None:
 
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
 COMFYUI_BASE_URL = os.getenv("COMFYUI_BASE_URL", "http://127.0.0.1:8188").rstrip("/")
+OLLAMA_CPU_THREADS = int(os.getenv("OLLAMA_CPU_THREADS", "14"))
 # Optional: absolute path to ComfyUI's output folder (e.g. /home/user/ComfyUI/output).
 # When set, generated images are deleted from ComfyUI after being saved to the local gallery.
 COMFYUI_OUTPUT_DIR = os.getenv("COMFYUI_OUTPUT_DIR", "").strip()
@@ -1322,7 +1323,7 @@ async def _call_ollama_raw(instruction: str, model: str) -> str:
                     "messages": [{"role": "user", "content": instruction}],
                     "stream": False,
                     "keep_alive": -1,
-                    "options": {"temperature": 0.1},
+                    "options": {"temperature": 0.1, "num_gpu": 0, "num_thread": OLLAMA_CPU_THREADS},
                 },
             )
         if response.status_code < 400:
@@ -1342,7 +1343,7 @@ async def _call_ollama_raw(instruction: str, model: str) -> str:
                     "prompt": instruction,
                     "stream": False,
                     "keep_alive": -1,
-                    "options": {"temperature": 0.1},
+                    "options": {"temperature": 0.1, "num_gpu": 0, "num_thread": OLLAMA_CPU_THREADS},
                 },
             )
         response.raise_for_status()
@@ -1519,19 +1520,17 @@ def _build_workflow(
     workflow_json: dict[str, Any] | None = None
     if payload.workflow_template and payload.workflow_template != "default":
         record = _registry.get_template(payload.workflow_template)
-        if record and record.get("filename"):
-            tpath = _registry.TEMPLATES_DIR / record["filename"]
-            try:
-                data = json.loads(tpath.read_text(encoding="utf-8"))
-                if isinstance(data, dict):
-                    workflow_json = data
-                    template_source = payload.workflow_template
-            except (OSError, json.JSONDecodeError) as exc:
-                logger.warning("_build_workflow: Konnte Template-Datei nicht laden %s: %s", tpath, exc)
-                _gen_logger.warning(
-                    "TEMPLATE_LOAD_ERROR id=%s template=%r file=%s error=%r",
-                    req_id, payload.workflow_template, tpath.name, str(exc),
-                )
+        if not record or not record.get("filename"):
+            raise ValueError(f"Workflow '{payload.workflow_template}' hat keine ausführbare Template-Datei.")
+        tpath = _registry.TEMPLATES_DIR / record["filename"]
+        try:
+            data = json.loads(tpath.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Workflow '{payload.workflow_template}' konnte nicht geladen werden: {exc}") from exc
+        if not isinstance(data, dict):
+            raise ValueError(f"Workflow '{payload.workflow_template}' ist kein JSON-Objekt.")
+        workflow_json = data
+        template_source = payload.workflow_template
 
     if workflow_json is None:
         workflow_json = _load_default_workflow()
@@ -1732,6 +1731,11 @@ def _build_workflow(
         if loader_node is not None:
             loader_ct = loader_node.get("class_type", "")
             if loader_ct in ("UNETLoader", "DiffusionModelLoader"):
+                if not is_unet_model:
+                    raise ValueError(
+                        f"Das Modell '{model_name}' ist ein Checkpoint und lässt sich nicht mit "
+                        f"{loader_ct} laden. Bitte ein passendes Workflow-Template auswählen."
+                    )
                 loader_node["inputs"]["unet_name"] = model_name
                 _gen_logger.debug(
                     "SET_MODEL id=%s loader_node=%r type=%s model=%r",
@@ -1750,15 +1754,9 @@ def _build_workflow(
                     req_id, loader_id, model_name,
                 )
             else:
-                _gen_logger.warning(
-                    "SET_MODEL_SKIP id=%s loader_node=%r has unexpected class_type=%r",
-                    req_id, loader_id, loader_ct,
-                )
+                raise ValueError(f"Modell kann nicht gesetzt werden: nicht unterstützter Loader '{loader_ct}'.")
         else:
-            _gen_logger.warning(
-                "SET_MODEL_SKIP id=%s – kein passender Modell-Loader gefunden für checkpoint=%r",
-                req_id, payload.checkpoint,
-            )
+            raise ValueError(f"Kein passender Modell-Loader für '{model_name}' im Workflow gefunden.")
 
     return workflow, seed
 

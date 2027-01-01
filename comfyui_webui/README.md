@@ -36,7 +36,12 @@ Dann im Browser öffnen:
 ```bash
 export OLLAMA_BASE_URL="http://127.0.0.1:11434"
 export COMFYUI_BASE_URL="http://127.0.0.1:8188"
+export OLLAMA_CPU_THREADS=14
 ```
+
+Die Übersetzungsanfragen dieser Weboberfläche fordern CPU-Betrieb mit
+standardmäßig 14 Threads an. Andere Clients des Ollama-Dienstes sind davon
+nicht betroffen.
 
 ---
 
@@ -122,8 +127,9 @@ Der `filename`-Eintrag im Template-Datensatz zeigt auf diese Datei (relativ zu
 `data/templates/`).
 
 > **Wichtig:** Die App benötigt **keine** feste Node-ID-Konvention mehr.  
-> Du kannst jeden von ComfyUI exportierten Workflow direkt als JSON-Datei
-> ablegen und hochladen – die Analyse erkennt die Rollen automatisch.
+> Benötigt wird ein ComfyUI-Export im **API-Format**. Das grafische
+> Workflow-JSON ist dafür nicht geeignet. Die Analyse erkennt bekannte Rollen,
+> prüft aber nicht, ob alle Modelle und Custom Nodes tatsächlich verfügbar sind.
 
 ---
 
@@ -361,10 +367,11 @@ Die App lädt dieses JSON automatisch (Fallback ist das interne Default-Template
 
 ---
 
-## Ollama auf eine bestimmte Grafikkarte begrenzen
+## Ollama-Prozess auf bestimmte Geräte begrenzen
 
-Ollama wählt standardmäßig die erste verfügbare GPU. Mit der Umgebungsvariable
-`CUDA_VISIBLE_DEVICES` kannst du den Prozess auf eine bestimmte Karte einschränken.
+Die Weboberfläche fordert für ihre Anfragen CPU-Betrieb an. Falls auch andere
+Clients denselben Ollama-Prozess nutzen, kannst du dessen sichtbare GPUs mit
+`CUDA_VISIBLE_DEVICES` begrenzen.
 
 ### GPU-Index herausfinden
 
