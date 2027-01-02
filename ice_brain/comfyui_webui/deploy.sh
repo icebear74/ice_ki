@@ -13,9 +13,11 @@ tag=${IMAGE_TAG:-1.0}
 ready_timeout=${READY_TIMEOUT:-240m}
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 template="$script_dir/deploy/kubernetes.yaml"
-namespace=comfyui-webui
-model_dir=/mnt/data/comfyui_models
-data_dir=/mnt/data/comfyui_webui
+namespace=${ICE_NAMESPACE:-comfyui-webui}
+stage_only=${STAGE_ONLY:-0}
+model_dir=/mnt/data/ice-brain/shared/models
+input_dir=/mnt/data/ice-brain/images/input
+data_dir=/mnt/data/ice-brain/images/data
 
 for registry in "$pull_registry" "$push_registry"; do
   if [[ ! "$registry" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]+)?$ ]]; then
@@ -23,7 +25,8 @@ for registry in "$pull_registry" "$push_registry"; do
     exit 2
   fi
 done
-if [[ ! "$node" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ||
+if [[ ! "$namespace" =~ ^[a-z][a-z0-9-]{0,30}$ || ! "$stage_only" =~ ^[01]$ ||
+      ! "$node" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ||
       ! "$tag" =~ ^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$ ||
       ! "$ready_timeout" =~ ^[0-9]+[smh]$ ||
       ! "${SMOKE_TEST:-1}" =~ ^[01]$ ]]; then
@@ -72,6 +75,7 @@ fi
 nvidia-smi --query-gpu=name,driver_version --format=csv,noheader
 
 # Fail rather than overwriting a NodePort already used by another service.
+if [[ "$stage_only" != 1 ]]; then
 kubectl get services --all-namespaces -o json | python3 -c '
 import json, sys
 services = json.load(sys.stdin)["items"]
@@ -81,9 +85,10 @@ for service in services:
         if port.get("nodePort") == 30863 and (meta["namespace"], meta["name"]) != ("comfyui-webui", "webui"):
             sys.exit("NodePort 30863 ist bereits belegt: %s/%s" % (meta["namespace"], meta["name"]))
 '
+fi
 
-for dir in "$model_dir" "$model_dir/checkpoints" "$model_dir/ollama" "$model_dir/input" "$data_dir"; do
-  if [[ -L "$dir" ]]; then
+for dir in "$model_dir" "$model_dir/checkpoints" "$model_dir/ollama" "$input_dir" "$data_dir"; do
+  if [[ -L "$dir" || "$(readlink -m "$dir")" != "$dir" ]]; then
     echo "$dir darf kein symbolischer Link sein." >&2
     exit 1
   fi
@@ -115,6 +120,10 @@ fi
 
 if ! kubectl get namespace "$namespace" >/dev/null 2>&1; then
   kubectl create namespace "$namespace"
+fi
+if [[ "$stage_only" == 1 ]]; then
+  kubectl -n "$namespace" get deployments -o json |
+    python3 "$script_dir/../deploy/check_staging.py"
 fi
 if [[ -n "${HF_TOKEN_FILE:-}" ]]; then
   kubectl -n "$namespace" create configmap comfyui-huggingface \
@@ -150,8 +159,18 @@ sed -e "s|APP_IMAGE_ID|$app_id|g" \
     -e "s|CONFIG_HASH|$config_hash|g" \
     -e "s|APP_IMAGE|$app_pull|g" \
     -e "s|COMFY_IMAGE|$comfy_pull|g" \
-    -e "s|NODE_NAME|$node|g" "$template" > "$manifest"
+    -e "s|NODE_NAME|$node|g" \
+    -e "s|namespace: comfyui-webui|namespace: $namespace|g" "$template" > "$manifest"
+if [[ "$stage_only" == 1 ]]; then
+  sed -i -e 's/^  replicas: 1$/  replicas: 0/' \
+    -e 's/^  type: NodePort$/  type: ClusterIP/' \
+    -e '/^      nodePort: /d' "$manifest"
+fi
 kubectl apply -f "$manifest"
+if [[ "$stage_only" == 1 ]]; then
+  echo "Images staged in $namespace with zero replicas and internal services."
+  exit 0
+fi
 
 echo "Warte auf Downloads und Deployments. Das kann mehrere Stunden dauern."
 for deployment in ollama webui comfyui; do

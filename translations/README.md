@@ -12,7 +12,7 @@ Q8 als GGUF mit llama.cpp. Ohne CUDA läuft die 4-Bit-Variante auf der CPU in FP
 Voraussetzung ist ein Kubernetes-Cluster mit NVIDIA Device Plugin und einer
 `nvidia` RuntimeClass. Das Deployment fordert eine GPU an und verwendet die
 Tesla P100, sofern sie dem Cluster als `nvidia.com/gpu` zur Verfügung steht.
-Der Modellcache liegt auf dem Kubernetes-Node unter `/mnt/data/translation`
+Der Modellcache liegt auf dem Kubernetes-Node unter `/mnt/data/ice-brain/translation`
 und wird als `hostPath` in den Container gemountet. Führe das Buildskript auf
 diesem Node aus, damit der Pfad dort angelegt wird. Bei mehreren Nodes muss
 der Pod auf den Node mit diesem lokalen Pfad festgelegt werden.
@@ -28,7 +28,7 @@ der Pod auf den Node mit diesem lokalen Pfad festgelegt werden.
    ./build-and-push.sh 192.168.1.20:5000
    ```
 
-   Das Skript legt `/mnt/data/translation` an und setzt Owner/Gruppe auf
+   Das Skript legt `/mnt/data/ice-brain/translation` an und setzt bei neuen Verzeichnissen Owner/Gruppe auf
    `10001:10001` mit Schreibrechten für den App-Container (bei Bedarf über
    `sudo`). `PUSH_REGISTRY` setzt bei Bedarf die Push-Registry separat.
    `IMAGE_TAG` ändert den Image-Tag.
@@ -59,7 +59,7 @@ der Pod auf den Node mit diesem lokalen Pfad festgelegt werden.
    nur direkt im Cluster vorgenommen wurden, können dabei überschrieben werden.
 4. Öffne `http://<k3s-node-ip>:30861`.
 
-Der erste Start lädt die Modellgewichte nach `/mnt/data/translation` und kann
+Der erste Start lädt die Modellgewichte nach `/mnt/data/ice-brain/translation` und kann
 einige Minuten dauern. Der Startup-Probe wartet bis zu 30 Minuten auf das
 geladene Modell. Weitere Starts verwenden den persistenten Cache.
 
@@ -117,7 +117,7 @@ curl http://127.0.0.1:18080/api/status
 `state` ist `loading`, `ready` oder `error`; `phase` zeigt, ob Bibliotheken,
 Tokenizer oder Modell geladen werden, `precision` die gewählte Variante.
 Bei `error` enthält `error` die
-Fehlermeldung. Die Dateigröße unter `/mnt/data/translation/huggingface`
+Fehlermeldung. Die Dateigröße unter `/mnt/data/ice-brain/translation/huggingface`
 kann während des Downloads wachsen. Nach 30 Minuten ohne erfolgreichen Start
 startet Kubernetes den Container wegen der Startup-Probe neu.
 

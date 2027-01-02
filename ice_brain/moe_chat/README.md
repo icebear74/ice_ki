@@ -93,7 +93,7 @@ persönliche Daten enthalten; Datenbank und Backups entsprechend schützen.
 Die Systemvorgabe steht in `k8s/brain.yaml` in der ConfigMap
 `ice-brain-config` unter `system-prompt`. Nach Änderungen das Deploy-Skript
 erneut ausführen. Modell- und Embedding-Caches liegen dauerhaft unter
-`/mnt/data/moe-chat` beziehungsweise `/mnt/data/ice-brain`.
+`/mnt/data/ice-brain/shared/models/moe` beziehungsweise `/mnt/data/ice-brain/chat`.
 Beim ersten Start können Modell- und Embedding-Downloads länger dauern:
 
 ```bash
@@ -274,7 +274,7 @@ Zielsystem gemessen werden.
 - Internetzugang beim Image-Build und beim ersten Modellstart. Der Build benötigt
   zusätzlichen lokalen Docker-Speicher, insbesondere für CUDA- und Node-Images.
 
-Das Skript legt ausschließlich `/mnt/data/moe-chat` für UID/GID 10001 an. Falls
+Das Skript legt `/mnt/data/ice-brain/shared/models/moe` für UID/GID 10001 an. Falls
 das Verzeichnis bereits existiert, werden seine Berechtigungen **nicht**
 verändert; es muss dem Container gehören und beschreibbar sein. Der Modellcache
 bleibt bei Pod-Neustarts und beim Löschen des Deployments erhalten.

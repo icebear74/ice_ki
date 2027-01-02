@@ -1,0 +1,106 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ice-brain-menu
+  namespace: ice-brain
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: menu
+  namespace: ice-brain
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ice-brain-menu
+  template:
+    metadata:
+      labels:
+        app: ice-brain-menu
+      annotations:
+        ice-brain/image-id: MENU_IMAGE_ID_PLACEHOLDER
+        ice-brain/config-checksum: MENU_CONFIG_HASH_PLACEHOLDER
+    spec:
+      serviceAccountName: ice-brain-menu
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/hostname: NODE_PLACEHOLDER
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: menu
+          image: registry.example.invalid:5000/ice-brain-menu:1.0
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 8000
+          env:
+            - name: ICE_MENU_DB_HOST
+              value: DB_HOST_PLACEHOLDER
+            - name: ICE_MENU_DB_NAME
+              value: ice_brain_menu_v1
+            - name: ICE_MENU_DB_USER
+              value: ice_brain_menu_v1
+            - name: ICE_MENU_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ice-menu-credentials
+                  key: db-password
+            - name: ICE_MENU_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ice-menu-credentials
+                  key: admin-password
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: menu
+  namespace: ice-brain
+spec:
+  type: NodePort
+  selector:
+    app: ice-brain-menu
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+      nodePort: 30864

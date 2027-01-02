@@ -87,7 +87,7 @@ spec:
       volumes:
         - name: model-cache
           hostPath:
-            path: /mnt/data/translation
+            path: /mnt/data/ice-brain/translation
             type: DirectoryOrCreate
         - name: prompts
           configMap:

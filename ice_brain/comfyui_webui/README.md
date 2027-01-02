@@ -43,7 +43,7 @@ Das Eingabebild wird auf dem Server nicht dauerhaft archiviert. Es wird
 vorübergehend zwischen WebUI und ComfyUI geteilt und nach Abschluss des
 Auftrags gelöscht. Bei einem abgebrochenen Auftrag wird es beim nächsten
 WebUI-Start entfernt, wenn es älter als sieben Tage ist. Erforderlich ist daher
-das gemeinsame Verzeichnis `/mnt/data/comfyui_models/input`, das das
+das gemeinsame Verzeichnis `/mnt/data/ice-brain/images/input`, das das
 Deploy-Skript in beide Container einbindet.
 
 Voraussetzungen auf dem **Kubernetes-GPU-Node**:
@@ -58,8 +58,8 @@ Voraussetzungen auf dem **Kubernetes-GPU-Node**:
   eingerichtet sein.
 - `/mnt/data` ist ein eigener Mount mit mindestens 17 GiB freiem Platz für
   noch nicht vorhandene Modelle; im Docker-Root werden mindestens 10 GiB
-  freier Platz für den Image-Build benötigt. Das Skript erstellt `/mnt/data/comfyui_models` und
-  `/mnt/data/comfyui_webui` bei Bedarf mit UID/GID 10001. Existierende
+  freier Platz für den Image-Build benötigt. Das Skript erstellt `/mnt/data/ice-brain/shared/models` und
+  `/mnt/data/ice-brain/images/data` bei Bedarf mit UID/GID 10001. Existierende
   Verzeichnisse mit anderer Eigentümerschaft werden **nicht** verändert.
 - Internetzugang von Docker-Build und Pods zu GitHub, PyPI, PyTorch, Docker
   Hub, Ollama und Hugging Face. Es gelten die Nutzungsbedingungen von
@@ -103,7 +103,7 @@ atomar bereitgestellt. Die Versionen und Prüfsummen stehen in
 `deploy/models.json`; sie wechseln nicht automatisch.
 
 Nach Erfolg ist die Oberfläche über `http://<node>:30863` erreichbar. Der erste
-Admin-Zugang steht in `/mnt/data/comfyui_webui/bootstrap_credentials.txt` und
+Admin-Zugang steht in `/mnt/data/ice-brain/images/data/bootstrap_credentials.txt` und
 zusätzlich einmalig im WebUI-Log. Nach Anmeldung Passwort ändern und die Datei
 löschen. Die WebUI benutzt HTTP ohne TLS; nur in einem vertrauenswürdigen Netz
 betreiben bzw. über einen abgesicherten TLS-Reverse-Proxy bereitstellen.
@@ -111,9 +111,9 @@ ComfyUI und Ollama sind als interne Cluster-Services erreichbar und besitzen
 keine eigene Authentifizierung; der Clusterzugang muss entsprechend geschützt
 sein.
 
-Modelle liegen unter `/mnt/data/comfyui_models/checkpoints`, das Ollama-Modell
-unter `/mnt/data/comfyui_models/ollama`, Benutzer, Vorlagen und Galerie unter
-`/mnt/data/comfyui_webui`. Sind dort bereits Mappings vorhanden, werden diese
+Modelle liegen unter `/mnt/data/ice-brain/shared/models/checkpoints`, das Ollama-Modell
+unter `/mnt/data/ice-brain/shared/models/ollama`, Benutzer, Vorlagen und Galerie unter
+`/mnt/data/ice-brain/images/data`. Sind dort bereits Mappings vorhanden, werden diese
 nicht überschrieben oder automatisch ergänzt.
 
 Bei Fehlern:

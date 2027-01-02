@@ -63,7 +63,7 @@ if [ "$1" = apply ]; then cp "$3" "$APPLIED"; fi
         manifest = self.manifest.read_text(encoding="utf-8")
         self.assertIn("image: registry.local:5000/moe-chat:test", manifest)
         self.assertIn("kubernetes.io/hostname: ice-nas", manifest)
-        self.assertIn("path: /mnt/data/moe-chat", manifest)
+        self.assertIn("path: /mnt/data/ice-brain/shared/models/moe", manifest)
         self.assertIn('            - --ctx-size\n            - "32768"', manifest)
         self.assertIn('            - --reasoning\n            - "on"', manifest)
         self.assertIn('            - --ui-config-file\n            - /config/ui-config.json', manifest)

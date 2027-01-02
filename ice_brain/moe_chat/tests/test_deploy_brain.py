@@ -43,9 +43,15 @@ case "$*" in
   'get nodes '*) echo node/ice-nas ;;
   'create namespace '*) echo namespace ;;
   'apply -f -') cat > /dev/null ;;
-  '-n moe-chat get secret ice-brain-credentials --ignore-not-found -o name')
+  *' get deployments -o json')
+    if [ "${ACTIVE_DEPLOYMENT:-}" = yes ]; then
+      echo '{"items":[{"metadata":{"name":"moe-chat"},"spec":{"replicas":1}}]}'
+    else
+      echo '{"items":[]}'
+    fi ;;
+  *' get secret ice-brain-credentials --ignore-not-found -o name')
     if [ -f "$TEST_DIR/db-password" ]; then echo secret/ice-brain-credentials; fi ;;
-  '-n moe-chat create secret generic ice-brain-credentials '*)
+  *' create secret generic ice-brain-credentials '*)
     for arg in "$@"; do
       case "$arg" in
         --from-file=db-password=*) cp "${arg#--from-file=db-password=}" "$TEST_DIR/db-password" ;;
@@ -92,6 +98,8 @@ esac
         self.assertEqual(manifest.count('cpu: "4"'), 2)
         self.assertEqual(manifest.count('nvidia.com/gpu: "1"'), 4)
         self.assertIn('value: "192.0.2.10"', manifest)
+        self.assertIn("path: /mnt/data/ice-brain/shared/models/moe", manifest)
+        self.assertIn("path: /mnt/data/ice-brain/chat", manifest)
         self.assertNotIn(db_password, manifest)
         self.assertNotIn(admin_password, first.stdout)
         second = self.run_deploy()
@@ -119,6 +127,23 @@ esac
     def test_build_failure_does_not_apply_deployment(self):
         result = self.run_deploy(FAIL_BUILD="yes")
         self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.directory / "manifest").exists())
+
+    def test_common_setup_stages_internal_chat_without_starting_gpu(self):
+        result = self.run_deploy(STAGE_ONLY="1", ICE_NAMESPACE="ice-brain-chat")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = (self.directory / "manifest").read_text()
+        self.assertIn("namespace: ice-brain-chat", manifest)
+        self.assertIn("replicas: 0", manifest)
+        self.assertIn("type: ClusterIP", manifest)
+        self.assertNotIn("nodePort:", manifest)
+        self.assertIn("value: ice_brain_chat_v1", manifest)
+        self.assertNotIn("rollout status", (self.directory / "calls").read_text())
+
+    def test_staging_cannot_stop_an_active_chat(self):
+        result = self.run_deploy(STAGE_ONLY="1", ACTIVE_DEPLOYMENT="yes")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("refusing to stage", result.stderr)
         self.assertFalse((self.directory / "manifest").exists())
 
 

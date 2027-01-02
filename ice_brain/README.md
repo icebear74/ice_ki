@@ -8,6 +8,43 @@
 
 Lokaler AI-Assistent mit RAG, Memory, Wikipedia-Cache und Multi-Modell-Routing.
 
+## Gemeinsames Setup und Datenablage
+
+Auf dem Ziel-Node aus dem Repository:
+
+```bash
+cd ice_brain
+sudo bash deploy.sh 192.168.188.8:5000 ice-nas
+```
+
+Das [Setup](deploy/README.md) richtet die neue Menü-Datenbank, den Login
+und die vorbereiteten Chat-/Bild-Deployments ein. Es beendet keine aktiven
+Module. Bis zur sicheren Modulanbindung bleiben die neuen GPU-Deployments
+auf null Replikas und die Menüeinträge ausgegraut.
+
+Die gesamte Dateiablage verwendet einen gemeinsamen Basisordner:
+
+```text
+/mnt/data/ice-brain/
+├── menu/
+├── chat/                  # Brain-Cache
+├── images/
+│   ├── data/              # Bild-App, Galerie und Vorlagen
+│   └── input/             # gemeinsamer Bild-Upload für App und ComfyUI
+├── translation/           # vorhandener Translator
+├── 3d/                    # Hunyuan3D-Cache und Ausgaben
+├── music/                 # für die spätere Integration vorbereitet
+└── shared/models/
+    ├── moe/               # MoE-GGUF
+    ├── checkpoints/       # gemeinsam verwendbare SDXL-Checkpoints
+    └── ollama/            # Übersetzungsmodell für die Bild-App
+```
+
+MariaDB selbst bleibt auf ihrem bestehenden Speicher. Alte Datenordner und
+PVCs werden nicht gelöscht oder migriert. Vorhandene Modelle in alten
+Pfaden werden deshalb nicht automatisch wiederverwendet; neue Downloads
+erfolgen erst beim späteren Start des jeweiligen Moduls.
+
 **Ein-GPU-Version mit MoE und neuer separater MariaDB:** Siehe
 [`moe_chat/README.md`](moe_chat/README.md#integrierte-version-starten) und
 `moe_chat/deploy-brain.sh`. Die nachfolgende Beschreibung dokumentiert die

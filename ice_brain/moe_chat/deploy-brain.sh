@@ -12,10 +12,16 @@ push_registry=${PUSH_REGISTRY:-127.0.0.1:5000}
 tag=${IMAGE_TAG:-1.0}
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 template="$script_dir/k8s/brain.yaml"
-model_dir=/mnt/data/moe-chat
-brain_dir=/mnt/data/ice-brain
+model_dir=/mnt/data/ice-brain/shared/models/moe
+brain_dir=/mnt/data/ice-brain/chat
+namespace=${ICE_NAMESPACE:-moe-chat}
+stage_only=${STAGE_ONLY:-0}
 database=ice_brain_moe_v1
 db_user=ice_brain_moe_v1
+if [[ "$namespace" != moe-chat ]]; then
+  database="${namespace//-/_}_v1"
+  db_user=$database
+fi
 
 for registry in "$pull_registry" "$push_registry"; do
   if [[ ! "$registry" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]+)?$ ]]; then
@@ -23,7 +29,8 @@ for registry in "$pull_registry" "$push_registry"; do
     exit 2
   fi
 done
-if [[ ! "$tag" =~ ^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$ ||
+if [[ ! "$namespace" =~ ^[a-z][a-z0-9-]{0,30}$ || ! "$stage_only" =~ ^[01]$ ||
+      ! "$tag" =~ ^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$ ||
       ! "$node" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]; then
   echo "Invalid IMAGE_TAG or node hostname label." >&2
   exit 2
@@ -32,7 +39,7 @@ if (( EUID != 0 )); then
   echo "Run this script as root on the target node." >&2
   exit 1
 fi
-for cmd in docker kubectl curl findmnt hostname stat sha256sum openssl base64; do
+for cmd in docker kubectl curl findmnt hostname stat sha256sum openssl base64 python3; do
   command -v "$cmd" >/dev/null || { echo "Missing command: $cmd" >&2; exit 1; }
 done
 if command -v mariadb >/dev/null; then
@@ -76,6 +83,10 @@ docker info >/dev/null
 curl --fail --silent --show-error --max-time 5 "http://${push_registry}/v2/" >/dev/null
 
 for dir in "$model_dir" "$brain_dir"; do
+  if [[ -L "$dir" || "$(readlink -m "$dir")" != "$dir" ]]; then
+    echo "$dir must not be a symbolic link." >&2
+    exit 1
+  fi
   if [[ ! -d "$dir" ]]; then
     install -d -o 10001 -g 10001 -m 0770 "$dir"
   fi
@@ -89,8 +100,12 @@ umask 077
 tmp=$(mktemp -d)
 trap 'rm -f -- "$tmp/db-password" "$tmp/admin-password" "$tmp/client.cnf" "$tmp/manifest.yaml"; rmdir -- "$tmp"' EXIT
 
-kubectl create namespace moe-chat --dry-run=client -o yaml | kubectl apply -f -
-existing_secret=$(kubectl -n moe-chat get secret ice-brain-credentials --ignore-not-found -o name)
+kubectl create namespace "$namespace" --dry-run=client -o yaml | kubectl apply -f -
+if [[ "$stage_only" == 1 ]]; then
+  kubectl -n "$namespace" get deployments -o json |
+    python3 "$script_dir/../deploy/check_staging.py"
+fi
+existing_secret=$(kubectl -n "$namespace" get secret ice-brain-credentials --ignore-not-found -o name)
 if [[ -z "$existing_secret" ]]; then
   occupied=$("$mysql" -Nse "SELECT (SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='$database') + (SELECT COUNT(*) FROM mysql.user WHERE User='$db_user')")
   if [[ "$occupied" != 0 ]]; then
@@ -99,12 +114,12 @@ if [[ -z "$existing_secret" ]]; then
   fi
   openssl rand -hex 32 | tr -d '\n' > "$tmp/db-password"
   openssl rand -hex 24 | tr -d '\n' > "$tmp/admin-password"
-  kubectl -n moe-chat create secret generic ice-brain-credentials \
+  kubectl -n "$namespace" create secret generic ice-brain-credentials \
     --from-file="db-password=$tmp/db-password" \
     --from-file="admin-password=$tmp/admin-password"
 else
-  kubectl -n moe-chat get secret ice-brain-credentials -o jsonpath='{.data.db-password}' | base64 --decode > "$tmp/db-password"
-  kubectl -n moe-chat get secret ice-brain-credentials -o jsonpath='{.data.admin-password}' | base64 --decode > "$tmp/admin-password"
+  kubectl -n "$namespace" get secret ice-brain-credentials -o jsonpath='{.data.db-password}' | base64 --decode > "$tmp/db-password"
+  kubectl -n "$namespace" get secret ice-brain-credentials -o jsonpath='{.data.admin-password}' | base64 --decode > "$tmp/admin-password"
 fi
 db_password=$(<"$tmp/db-password")
 admin_password=$(<"$tmp/admin-password")
@@ -143,11 +158,22 @@ sed -e "s|registry.example.invalid:5000/moe-chat:1.0|${pull_registry}/moe-chat:$
     -e "s|DB_HOST_PLACEHOLDER|${db_host}|g" \
     -e "s|MODEL_IMAGE_ID_PLACEHOLDER|${model_id}|g" \
     -e "s|BACKEND_IMAGE_ID_PLACEHOLDER|${brain_id}|g" \
-    -e "s|CONFIG_CHECKSUM_PLACEHOLDER|${checksum}|g" "$template" > "$tmp/manifest.yaml"
+    -e "s|CONFIG_CHECKSUM_PLACEHOLDER|${checksum}|g" \
+    -e "s|namespace: moe-chat|namespace: ${namespace}|g" \
+    -e "s|value: ice_brain_moe_v1|value: ${database}|g" "$template" > "$tmp/manifest.yaml"
+if [[ "$stage_only" == 1 ]]; then
+  sed -i -e 's/^  replicas: 1$/  replicas: 0/' \
+    -e 's/^  type: NodePort$/  type: ClusterIP/' \
+    -e '/^  externalTrafficPolicy: /d' -e '/^      nodePort: /d' "$tmp/manifest.yaml"
+fi
 kubectl apply -f "$tmp/manifest.yaml"
+if [[ "$stage_only" == 1 ]]; then
+  echo "Chat staged in $namespace with zero replicas and an internal service."
+  exit 0
+fi
 echo "Deployment applied; the initial model downloads may take a long time."
-echo "Logs: kubectl -n moe-chat logs -f deployment/moe-chat -c brain"
-kubectl -n moe-chat rollout status deployment/moe-chat --timeout=125m
+echo "Logs: kubectl -n $namespace logs -f deployment/moe-chat -c brain"
+kubectl -n "$namespace" rollout status deployment/moe-chat --timeout=125m
 echo "Ready: http://${db_host}:30862 (use the node address if ICE_DB_HOST points elsewhere)"
 echo "Admin: admin"
-echo "Show initial password: kubectl -n moe-chat get secret ice-brain-credentials -o jsonpath='{.data.admin-password}' | base64 --decode; echo"
+echo "Show initial password: kubectl -n $namespace get secret ice-brain-credentials -o jsonpath='{.data.admin-password}' | base64 --decode; echo"

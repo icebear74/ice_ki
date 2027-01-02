@@ -171,11 +171,11 @@ spec:
       volumes:
         - name: model-cache
           hostPath:
-            path: /mnt/data/moe-chat
+            path: /mnt/data/ice-brain/shared/models/moe
             type: Directory
         - name: embedding-cache
           hostPath:
-            path: /mnt/data/ice-brain
+            path: /mnt/data/ice-brain/chat
             type: Directory
 ---
 apiVersion: v1

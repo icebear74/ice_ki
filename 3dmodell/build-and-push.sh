@@ -20,6 +20,35 @@ esac
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 template="${script_dir}/deploy_hunyuan3d.yaml"
 output=${2:-/tmp/deploy_hunyuan3d.yaml}
+node=${KUBERNETES_NODE:-$(hostname -s)}
+data_dir=/mnt/data/ice-brain/3d
+if [[ ! "$node" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]; then
+  echo "Invalid KUBERNETES_NODE." >&2
+  exit 2
+fi
+if [[ "$(hostname -s)" != "$node" && "$(hostname)" != "$node" ]]; then
+  echo "Run the build script on the target node $node." >&2
+  exit 1
+fi
+if [[ "$(findmnt -n -o TARGET --target /mnt/data)" != /mnt/data ]]; then
+  echo "/mnt/data must be mounted on the target node." >&2
+  exit 1
+fi
+if [[ -L "$data_dir" || "$(readlink -m "$data_dir")" != "$data_dir" ]]; then
+  echo "$data_dir must not be a symbolic link." >&2
+  exit 1
+fi
+if [[ ! -d "$data_dir" ]]; then
+  if (( EUID == 0 )); then
+    install -d -o 10001 -g 10001 -m 0770 "$data_dir"
+  else
+    sudo install -d -o 10001 -g 10001 -m 0770 "$data_dir"
+  fi
+fi
+if [[ "$(stat -c '%u:%g' "$data_dir")" != "10001:10001" ]]; then
+  echo "$data_dir must be owned by UID:GID 10001:10001; existing permissions were not changed." >&2
+  exit 1
+fi
 if [[ "$output" == "$template" ]]; then
   echo "Choose an output path other than the source manifest." >&2
   exit 2
@@ -38,10 +67,11 @@ if ! grep -q 'registry.example.invalid:5000/hunyuan3d:2.1-shape-1' "$template"; 
   echo "Image placeholder not found in $template" >&2
   exit 1
 fi
-sed "s|registry.example.invalid:5000/hunyuan3d:2.1-shape-1|${pull_registry}/hunyuan3d:${tag}|" "$template" > "$output"
+sed -e "s|registry.example.invalid:5000/hunyuan3d:2.1-shape-1|${pull_registry}/hunyuan3d:${tag}|" \
+    -e "s|NODE_PLACEHOLDER|${node}|g" "$template" > "$output"
 echo "Pushed $image"
 echo "Deployment manifest: $output"
 echo "Apply with: kubectl apply -f $output"
 echo "Ensure all k3s nodes can reach $pull_registry over HTTP (configure k3s registries.yaml) and have enough image storage (~8 GB)."
 echo "If the registry is not on every k3s node, pass its host LAN address as the first argument instead of using 127.0.0.1."
-echo "Model weights and generated data are downloaded to the 30Gi hunyuan3d-hf-cache-pvc on first start."
+echo "Model weights and generated data use $data_dir on node $node; no PVC is required."

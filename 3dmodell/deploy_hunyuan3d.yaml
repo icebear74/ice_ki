@@ -3,18 +3,6 @@ kind: Namespace
 metadata:
   name: hunyuan3d
 ---
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: hunyuan3d-hf-cache-pvc
-  namespace: hunyuan3d
-spec:
-  accessModes:
-    - ReadWriteOnce
-  resources:
-    requests:
-      storage: 30Gi
----
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -32,6 +20,8 @@ spec:
       labels:
         app: hunyuan3d
     spec:
+      nodeSelector:
+        kubernetes.io/hostname: NODE_PLACEHOLDER
       runtimeClassName: nvidia
       containers:
       - name: hunyuan3d
@@ -59,8 +49,9 @@ spec:
           name: hf-cache
       volumes:
       - name: hf-cache
-        persistentVolumeClaim:
-          claimName: hunyuan3d-hf-cache-pvc
+        hostPath:
+          path: /mnt/data/ice-brain/3d
+          type: Directory
 ---
 apiVersion: v1
 kind: Service

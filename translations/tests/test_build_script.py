@@ -10,9 +10,13 @@ class BuildScriptTests(unittest.TestCase):
         app_dir = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as directory:
             temporary = Path(directory)
-            for command in ("install", "sudo", "curl", "docker"):
+            for command in ("install", "sudo", "curl", "docker", "stat", "findmnt"):
                 stub = temporary / command
                 script = '#!/bin/sh\nprintf "%s\\n" "$*" >> "$DOCKER_CALLS"\n' if command == "docker" else "#!/bin/sh\nexit 0\n"
+                if command == "stat":
+                    script = "#!/bin/sh\necho 10001:10001\n"
+                if command == "findmnt":
+                    script = "#!/bin/sh\necho /mnt/data\n"
                 stub.write_text(script, encoding="utf-8")
                 stub.chmod(0o755)
             output = temporary / "deploy.yaml"
@@ -27,6 +31,7 @@ class BuildScriptTests(unittest.TestCase):
             )
             manifest = output.read_text(encoding="utf-8")
             self.assertIn("registry.local:5000/translations:test", manifest)
+            self.assertIn("path: /mnt/data/ice-brain/translation", manifest)
             self.assertTrue(manifest.endswith(
                 (app_dir / "k8s/prompts-configmap.yaml").read_text(encoding="utf-8")
             ))
@@ -57,9 +62,13 @@ class BuildScriptTests(unittest.TestCase):
         app_dir = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as directory:
             temporary = Path(directory)
-            for command in ("install", "sudo", "curl", "docker"):
+            for command in ("install", "sudo", "curl", "docker", "stat", "findmnt"):
                 stub = temporary / command
                 script = '#!/bin/sh\n[ "$1" != "build" ] || [ "$2" != "-f" ]\n' if command == "docker" else "#!/bin/sh\nexit 0\n"
+                if command == "stat":
+                    script = "#!/bin/sh\necho 10001:10001\n"
+                if command == "findmnt":
+                    script = "#!/bin/sh\necho /mnt/data\n"
                 stub.write_text(script, encoding="utf-8")
                 stub.chmod(0o755)
             output = temporary / "deploy.yaml"

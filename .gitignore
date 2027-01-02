@@ -77,6 +77,7 @@ dataset_generator_v2/generator_config_active.json
 # ice_brain
 ice_brain/config.py
 ice_brain/*.gguf
+ice_brain/.setup.*/
 
 # SSL certificates (self-signed, auto-generated)
 ice_brain/certs/

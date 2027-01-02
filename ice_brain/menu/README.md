@@ -19,7 +19,13 @@ Erforderliche Umgebungsvariablen:
   wird ausschliesslich bei leerer Benutzertabelle verwendet. Als Secret
   bereitstellen, nicht in Git oder einer ConfigMap speichern.
 
-Start aus `ice_brain/`: `uvicorn menu.app:app --host 127.0.0.1 --port 8000`.
+Gemeinsamer Einstieg auf dem Ziel-Node: aus `ice_brain/`
+`sudo bash deploy.sh 192.168.188.8:5000 ice-nas`.
+Details stehen in [deploy/README.md](../deploy/README.md).
+Das Setup erstellt die neue Datenbank und stellt die Variablen als
+Kubernetes Secret bereit; die Verbindung muss nicht manuell konfiguriert werden.
+
+Lokaler Entwicklungsstart aus `ice_brain/`: `uvicorn menu.app:app --host 127.0.0.1 --port 8000`.
 Docker-Build: `docker build -t ice-brain-menu menu/`.
 Nur hinter HTTPS und in einem abgesicherten Netzwerk bereitstellen.
 
@@ -30,7 +36,7 @@ ungeschuetzten Link** zu den alten NodePorts und keine Behauptung, ein Modell
 sei geladen. Die Rechteverwaltung bereitet die Integration vor, setzt aber
 noch keine Rechte in den eigenstaendigen Anwendungen durch.
 
-Naechster Schritt: gemeinsames Setup, authentifizierte Modulanbindung,
+Naechster Schritt: authentifizierte Modulanbindung,
 intern geschuetzte Dienste und GPU-Koordination. Erst danach Module aktivieren.
 Diese Koordination muss serverseitig laufende Jobs und aktive Benutzer
 beruecksichtigen, Wechsel serialisieren und Belegung nach fuenf Minuten

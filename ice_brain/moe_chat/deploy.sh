@@ -12,7 +12,7 @@ push_registry=${PUSH_REGISTRY:-127.0.0.1:5000}
 tag=${IMAGE_TAG:-1.0}
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 template="$script_dir/k8s/deploy.yaml"
-data_dir=/mnt/data/moe-chat
+data_dir=/mnt/data/ice-brain/shared/models/moe
 placeholder=registry.example.invalid:5000/moe-chat:1.0
 
 for registry in "$pull_registry" "$push_registry"; do
@@ -45,6 +45,10 @@ kubectl get nodes -l "kubernetes.io/hostname=$node" -o name | grep -q '^node/' |
 docker info >/dev/null
 curl --fail --silent --show-error --max-time 5 "http://${push_registry}/v2/" >/dev/null
 
+if [[ -L "$data_dir" || "$(readlink -m "$data_dir")" != "$data_dir" ]]; then
+  echo "$data_dir must not be a symbolic link." >&2
+  exit 1
+fi
 if [[ ! -d "$data_dir" ]]; then
   if (( EUID == 0 )); then
     install -d -o 10001 -g 10001 -m 0770 "$data_dir"

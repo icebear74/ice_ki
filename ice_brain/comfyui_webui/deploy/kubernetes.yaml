@@ -99,11 +99,11 @@ spec:
       volumes:
         - name: models
           hostPath:
-            path: /mnt/data/comfyui_models
+            path: /mnt/data/ice-brain/shared/models
             type: Directory
         - name: comfyui-input
           hostPath:
-            path: /mnt/data/comfyui_models/input
+            path: /mnt/data/ice-brain/images/input
             type: Directory
 ---
 apiVersion: v1
@@ -208,7 +208,7 @@ spec:
       volumes:
         - name: ollama-data
           hostPath:
-            path: /mnt/data/comfyui_models/ollama
+            path: /mnt/data/ice-brain/shared/models/ollama
             type: Directory
 ---
 apiVersion: v1
@@ -293,11 +293,11 @@ spec:
       volumes:
         - name: webui-data
           hostPath:
-            path: /mnt/data/comfyui_webui
+            path: /mnt/data/ice-brain/images/data
             type: Directory
         - name: comfyui-input
           hostPath:
-            path: /mnt/data/comfyui_models/input
+            path: /mnt/data/ice-brain/images/input
             type: Directory
 ---
 apiVersion: v1

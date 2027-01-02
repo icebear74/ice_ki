@@ -15,7 +15,7 @@ prompts_config="${script_dir}/k8s/prompts-configmap.yaml"
 output=${2:-/tmp/translations-deploy.yaml}
 fp16_output="${output%.yaml}-fp16.yaml"
 q8_output="${output%.yaml}-q8.yaml"
-data_dir=/mnt/data/translation
+data_dir=/mnt/data/ice-brain/translation
 
 case "$pull_registry" in
   ""|*[!a-zA-Z0-9.:-]*) echo "Registry must be a hostname or IP with optional port." >&2; exit 2 ;;
@@ -29,13 +29,27 @@ if [[ "$output" == "$fp16_output" || "$output" == "$template" || "$output" == "$
   echo "Choose an output path other than the source manifests." >&2
   exit 2
 fi
+if [[ "$(findmnt -n -o TARGET --target /mnt/data)" != /mnt/data ]]; then
+  echo "/mnt/data must be mounted on the build node." >&2
+  exit 1
+fi
 
+if [[ -L "$data_dir" || "$(readlink -m "$data_dir")" != "$data_dir" ]]; then
+  echo "$data_dir must not be a symbolic link." >&2
+  exit 1
+fi
+if [[ ! -d "$data_dir" ]]; then
 if (( EUID == 0 )); then
   install -d -o 10001 -g 10001 -m 0770 "$data_dir"
 elif command -v sudo > /dev/null 2>&1; then
   sudo install -d -o 10001 -g 10001 -m 0770 "$data_dir"
 else
   echo "sudo is required to create $data_dir for Kubernetes UID/GID 10001." >&2
+  exit 1
+fi
+fi
+if [[ "$(stat -c '%u:%g' "$data_dir")" != "10001:10001" ]]; then
+  echo "$data_dir must be owned by UID:GID 10001:10001; existing permissions were not changed." >&2
   exit 1
 fi
 
