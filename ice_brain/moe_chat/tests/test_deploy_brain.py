@@ -24,6 +24,10 @@ class BrainDeployTests(unittest.TestCase):
 case "$*" in
   *'SELECT VERSION()'*) echo "${DB_VERSION:-11.7.2-MariaDB}" ;;
   *'information_schema.SCHEMATA'*) echo "${OCCUPIED:-0}" ;;
+  *'SELECT owner_token'*)
+    if [ "${UNOWNED:-}" != yes ]; then
+      printf 'ice-brain-chat-v1:%s' "$(cat "$TEST_DIR/db-password")" | sha256sum | cut -d ' ' -f1
+    fi ;;
   *'SELECT 1'*) echo 1 ;;
   *) cat > /dev/null ;;
 esac
@@ -46,6 +50,8 @@ case "$*" in
   *' get deployments -o json')
     if [ "${ACTIVE_DEPLOYMENT:-}" = yes ]; then
       echo '{"items":[{"metadata":{"name":"moe-chat"},"spec":{"replicas":1}}]}'
+    elif [ "${ACTIVE_DEPLOYMENT:-}" = menu ]; then
+      echo '{"items":[{"metadata":{"name":"menu"},"spec":{"replicas":1}},{"metadata":{"name":"moe-chat"},"spec":{"replicas":0}}]}'
     else
       echo '{"items":[]}'
     fi ;;
@@ -108,7 +114,21 @@ esac
         self.assertEqual((self.directory / "admin-password").read_text(), admin_password)
 
     def test_rejects_existing_unowned_database(self):
-        result = self.run_deploy(OCCUPIED="1")
+        result = self.run_deploy(OCCUPIED="1", UNOWNED="yes")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("refusing to change", result.stderr)
+        self.assertFalse((self.directory / "manifest").exists())
+
+    def test_existing_owned_database_can_be_reused(self):
+        (self.directory / "db-password").write_text("a" * 64)
+        (self.directory / "admin-password").write_text("b" * 48)
+        result = self.run_deploy(OCCUPIED="2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_existing_secret_does_not_authorize_an_unowned_database(self):
+        (self.directory / "db-password").write_text("a" * 64)
+        (self.directory / "admin-password").write_text("b" * 48)
+        result = self.run_deploy(OCCUPIED="1", UNOWNED="yes")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("refusing to change", result.stderr)
         self.assertFalse((self.directory / "manifest").exists())
@@ -130,10 +150,10 @@ esac
         self.assertFalse((self.directory / "manifest").exists())
 
     def test_common_setup_stages_internal_chat_without_starting_gpu(self):
-        result = self.run_deploy(STAGE_ONLY="1", ICE_NAMESPACE="ice-brain-chat")
+        result = self.run_deploy(STAGE_ONLY="1", ICE_NAMESPACE="ice-brain")
         self.assertEqual(result.returncode, 0, result.stderr)
         manifest = (self.directory / "manifest").read_text()
-        self.assertIn("namespace: ice-brain-chat", manifest)
+        self.assertIn("namespace: ice-brain", manifest)
         self.assertIn("replicas: 0", manifest)
         self.assertIn("type: ClusterIP", manifest)
         self.assertNotIn("nodePort:", manifest)
@@ -145,6 +165,11 @@ esac
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("refusing to stage", result.stderr)
         self.assertFalse((self.directory / "manifest").exists())
+
+    def test_running_menu_does_not_block_chat_staging(self):
+        result = self.run_deploy(STAGE_ONLY="1", ACTIVE_DEPLOYMENT="menu")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(" scale ", (self.directory / "calls").read_text())
 
 
 if __name__ == "__main__":

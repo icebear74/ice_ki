@@ -16,5 +16,13 @@
 !workers/**
 !web/
 !web/**
+!menu/
+!menu/**
+!moe_chat/
+!moe_chat/models.json
+!comfyui_webui/
+!comfyui_webui/deploy/
+!comfyui_webui/deploy/models.json
+menu/tests/
 **/__pycache__/
 **/*.pyc

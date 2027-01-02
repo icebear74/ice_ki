@@ -30,12 +30,13 @@ RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
 
 FROM nvidia/cuda:12.8.1-runtime-ubuntu22.04
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    ca-certificates libssl3 libgomp1 \
+    ca-certificates libssl3 libgomp1 python3 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/build/bin/ /app/
+COPY start_preloaded.py /app/start_preloaded.py
 ENV LD_LIBRARY_PATH=/app:/usr/local/nvidia/lib64:/usr/local/nvidia/lib \
     LLAMA_CACHE=/data/cache \
     HOME=/data
 USER 10001:10001
 EXPOSE 8080
-ENTRYPOINT ["/app/llama-server"]
+ENTRYPOINT ["python3", "/app/start_preloaded.py"]

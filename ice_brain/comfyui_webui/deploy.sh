@@ -13,7 +13,7 @@ tag=${IMAGE_TAG:-1.0}
 ready_timeout=${READY_TIMEOUT:-240m}
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 template="$script_dir/deploy/kubernetes.yaml"
-namespace=${ICE_NAMESPACE:-comfyui-webui}
+namespace=${ICE_NAMESPACE:-ice-brain}
 stage_only=${STAGE_ONLY:-0}
 model_dir=/mnt/data/ice-brain/shared/models
 input_dir=/mnt/data/ice-brain/images/input
@@ -82,9 +82,9 @@ services = json.load(sys.stdin)["items"]
 for service in services:
     meta = service["metadata"]
     for port in service.get("spec", {}).get("ports", []):
-        if port.get("nodePort") == 30863 and (meta["namespace"], meta["name"]) != ("comfyui-webui", "webui"):
+        if port.get("nodePort") == 30863 and (meta["namespace"], meta["name"]) != (sys.argv[1], "webui"):
             sys.exit("NodePort 30863 ist bereits belegt: %s/%s" % (meta["namespace"], meta["name"]))
-'
+' "$namespace"
 fi
 
 for dir in "$model_dir" "$model_dir/checkpoints" "$model_dir/ollama" "$input_dir" "$data_dir"; do
@@ -123,7 +123,7 @@ if ! kubectl get namespace "$namespace" >/dev/null 2>&1; then
 fi
 if [[ "$stage_only" == 1 ]]; then
   kubectl -n "$namespace" get deployments -o json |
-    python3 "$script_dir/../deploy/check_staging.py"
+    python3 "$script_dir/../deploy/check_staging.py" comfyui ollama webui
 fi
 if [[ -n "${HF_TOKEN_FILE:-}" ]]; then
   kubectl -n "$namespace" create configmap comfyui-huggingface \
@@ -160,7 +160,7 @@ sed -e "s|APP_IMAGE_ID|$app_id|g" \
     -e "s|APP_IMAGE|$app_pull|g" \
     -e "s|COMFY_IMAGE|$comfy_pull|g" \
     -e "s|NODE_NAME|$node|g" \
-    -e "s|namespace: comfyui-webui|namespace: $namespace|g" "$template" > "$manifest"
+    -e "s|namespace: ice-brain|namespace: $namespace|g" "$template" > "$manifest"
 if [[ "$stage_only" == 1 ]]; then
   sed -i -e 's/^  replicas: 1$/  replicas: 0/' \
     -e 's/^  type: NodePort$/  type: ClusterIP/' \

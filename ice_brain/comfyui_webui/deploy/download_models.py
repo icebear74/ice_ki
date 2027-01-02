@@ -71,6 +71,8 @@ def main() -> None:
     catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
     token = (os.environ.get("HF_TOKEN_SECRET") or os.environ.get("HF_TOKEN", "")).strip()
     for model in catalog["checkpoints"]:
+        if os.environ.get("COMFYUI_REQUIRE_PRELOADED") == "1" and not (CHECKPOINTS / model["filename"]).is_file():
+            raise RuntimeError(f"{model['filename']} fehlt: zuerst im Ice-Brain-Menue vorladen.")
         download(model, CHECKPOINTS, token)
 
 

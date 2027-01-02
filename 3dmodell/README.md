@@ -3,6 +3,7 @@
 Das Buildskript `build-and-push.sh` erzeugt weiterhin das Deployment fuer
 Hunyuan3D-2.1 ohne Texturierung. Auf dem Ziel-Node ausfuehren; optional
 `KUBERNETES_NODE` auf dessen Kubernetes-Hostname-Label setzen.
+Die Ressourcen liegen ebenfalls im gemeinsamen Namespace `ice-brain`.
 
 Modellcache und Ausgaben liegen unter `/mnt/data/ice-brain/3d`, im Container
 als `/data` eingebunden. Der Pod wird auf diesen Node festgelegt.

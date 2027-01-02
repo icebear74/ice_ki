@@ -28,6 +28,8 @@ def main() -> None:
                 raise RuntimeError("Ollama wurde nicht bereit.") from exc
             time.sleep(3)
     if model not in names:
+        if os.environ.get("COMFYUI_REQUIRE_PRELOADED") == "1":
+            raise RuntimeError(f"{model} fehlt: zuerst im Ice-Brain-Menue vorladen.")
         print(f"Lade Ollama-Modell {model} ...", flush=True)
         request = urllib.request.Request(
             f"{URL}/api/pull",

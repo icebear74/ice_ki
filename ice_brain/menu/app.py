@@ -13,6 +13,8 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from .settings import Settings
+from .preloader import Preloader
 
 log = logging.getLogger(__name__)
 MODULES = {
@@ -22,6 +24,8 @@ MODULES = {
 CAPABILITIES = {"use", "advanced", "manage"}
 COOKIE = "ice_menu_session"
 STATIC = Path(__file__).parent / "static"
+settings_store = None
+preloader = None
 
 
 @contextmanager
@@ -72,6 +76,8 @@ def bootstrap():
                 capability VARCHAR(32) NOT NULL,
                 PRIMARY KEY (user_id, module, capability),
                 FOREIGN KEY (user_id) REFERENCES menu_users(id) ON DELETE CASCADE)""",
+            """CREATE TABLE IF NOT EXISTS menu_secrets (
+                service VARCHAR(32) PRIMARY KEY, ciphertext TEXT NOT NULL)""",
         ):
             cursor.execute(statement)
         cursor.execute("SELECT COUNT(*) FROM menu_users")
@@ -87,8 +93,21 @@ def bootstrap():
 
 @asynccontextmanager
 async def lifespan(_):
+    global settings_store, preloader
     bootstrap()
-    yield
+    settings_store = Settings(connection)
+    for item in settings_store.list():
+        if item["configured"]:
+            settings_store.get_internal(item["service"])
+    preloader = Preloader(
+        os.environ["ICE_MENU_DATA_ROOT"],
+        Path(__file__).parent / "catalogs",
+        settings_store,
+    )
+    try:
+        yield
+    finally:
+        preloader.close()
 
 
 app = FastAPI(title="Ice Brain Menu", lifespan=lifespan)
@@ -207,9 +226,12 @@ def modules(user=Depends(current_user)):
         cursor.execute("SELECT module,capability FROM menu_permissions WHERE user_id=%s",
                        (user["id"],))
         grants = set(cursor.fetchall())
+    downloads = preloader.list() if preloader is not None else []
     return [
         {"id": module, "name": name, "allowed": bool(user["is_admin"]) or (module, "use") in grants,
          "available": False, "state": "not_integrated",
+         "models_ready": bool([d for d in downloads if d["module"] == module]) and all(
+             d["state"] == "ready" for d in downloads if d["module"] == module),
          "reason": "Sichere Modulanbindung und GPU-Koordination noch nicht integriert."}
         for module, name in MODULES.items()
     ]
@@ -261,3 +283,57 @@ def set_permission(user_id: int, payload: Permission, user=Depends(administrator
             cursor.execute("DELETE FROM menu_permissions WHERE user_id=%s AND module=%s AND capability=%s",
                            (user_id, payload.module, payload.capability))
     return {"status": "saved"}
+
+
+class ServiceKey(BaseModel):
+    value: str | None = Field(default=None, max_length=8192)
+
+
+def configuration():
+    if settings_store is None:
+        raise HTTPException(503, "Zentrale Konfiguration ist nicht bereit.")
+    return settings_store
+
+
+def downloads():
+    if preloader is None:
+        raise HTTPException(503, "Modell-Preloader ist nicht bereit.")
+    return preloader
+
+
+@app.get("/api/admin/config")
+def config_list(user=Depends(administrator), store=Depends(configuration)):
+    return store.list()
+
+
+@app.put("/api/admin/config/{service}", dependencies=[Depends(same_origin)])
+def config_save(service: str, payload: ServiceKey,
+                user=Depends(administrator), store=Depends(configuration)):
+    try:
+        store.save(service, payload.value)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {"status": "saved"}
+
+
+@app.get("/api/admin/downloads")
+def model_downloads(user=Depends(administrator), manager=Depends(downloads)):
+    return manager.list()
+
+
+@app.post("/api/admin/downloads/{model_id}", status_code=202, dependencies=[Depends(same_origin)])
+def start_download(model_id: str, user=Depends(administrator), manager=Depends(downloads)):
+    try:
+        manager.start(model_id)
+    except ValueError as exc:
+        raise HTTPException(409 if "bereits" in str(exc) else 422, str(exc)) from exc
+    return {"status": "queued"}
+
+
+@app.post("/api/admin/downloads/{model_id}/cancel", dependencies=[Depends(same_origin)])
+def cancel_download(model_id: str, user=Depends(administrator), manager=Depends(downloads)):
+    try:
+        manager.cancel(model_id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"status": "cancelling"}

@@ -1,7 +1,8 @@
 # comfyui_webui
 
-> Eigenständiges Bestandsdeployment, nicht das noch fehlende zentrale Menü.
-> Der NodePort umgeht eine zukünftige zentrale Zugangskontrolle.
+> Das gemeinsame Setup liegt in `../deploy.sh`; Modelle werden im Menü
+> vorgeladen. Das hier beschriebene direkte Deployment bleibt ein separater
+> Einstieg mit eigener Anmeldung und NodePort, nicht die zentrale Modulanbindung.
 
 Lokale Python-Weboberfläche für:
 
@@ -13,7 +14,9 @@ Lokale Python-Weboberfläche für:
 ## Komplettes Kubernetes-Deployment
 
 `deploy.sh` baut und veröffentlicht die WebUI und ComfyUI, installiert Ollama
-als separaten CPU-Dienst und lädt die Checkpoints herunter. Auf einem neuen
+als separaten CPU-Dienst. Checkpoints und Ollama-Modell müssen zuvor im
+zentralen Menü vorgeladen werden; die Starthelfer prüfen den Cache und laden
+fehlende Modelle in dieser Konfiguration nicht selbst nach. Auf einem neuen
 Datenverzeichnis stehen danach die Vorlagen **Juggernaut XIII Ragnarok** und
 **RealVisXL V5.0** ohne Workflow-Import zur Auswahl. Standardmäßig prüft das
 Skript anschließend die Übersetzung und erzeugt mit **beiden** Modellen je ein
@@ -74,7 +77,7 @@ cd ice_brain/comfyui_webui
 ```
 
 Falls ein Hugging-Face-Token benötigt wird, kann er über eine vorhandene
-ConfigMap `comfyui-huggingface` im Namespace `comfyui-webui` mit dem Schlüssel
+ConfigMap `comfyui-huggingface` im Namespace `ice-brain` mit dem Schlüssel
 `HF_TOKEN` eingebunden werden. Alternativ legt das Skript die ConfigMap an,
 wenn es mit `HF_TOKEN_FILE=/sicherer/pfad/hf-token ./deploy.sh` aufgerufen
 wird. Der Token steht dabei in einer lokalen Datei, nicht im Repository oder
@@ -119,14 +122,14 @@ nicht überschrieben oder automatisch ergänzt.
 Bei Fehlern:
 
 ```bash
-kubectl -n comfyui-webui get pods -o wide
-kubectl -n comfyui-webui describe pods
-kubectl -n comfyui-webui logs deployment/comfyui -c download-checkpoints
-kubectl -n comfyui-webui logs deployment/comfyui -c comfyui
-kubectl -n comfyui-webui logs deployment/ollama -c pull-model
+kubectl -n ice-brain get pods -o wide
+kubectl -n ice-brain describe pods
+kubectl -n ice-brain logs deployment/comfyui -c download-checkpoints
+kubectl -n ice-brain logs deployment/comfyui -c comfyui
+kubectl -n ice-brain logs deployment/ollama -c pull-model
 ```
 
-Downloads und GPU-Tests können lange dauern. `READY_TIMEOUT=240m` ist der
+Modellladen und GPU-Tests können lange dauern. `READY_TIMEOUT=240m` ist der
 Standard für jedes Deployment. `SMOKE_TEST=0 ./deploy.sh` überspringt den
 Bildtest ausdrücklich; danach ist die Bildgenerierung nicht geprüft.
 

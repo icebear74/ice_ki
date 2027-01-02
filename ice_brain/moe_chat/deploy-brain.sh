@@ -14,14 +14,10 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 template="$script_dir/k8s/brain.yaml"
 model_dir=/mnt/data/ice-brain/shared/models/moe
 brain_dir=/mnt/data/ice-brain/chat
-namespace=${ICE_NAMESPACE:-moe-chat}
+namespace=${ICE_NAMESPACE:-ice-brain}
 stage_only=${STAGE_ONLY:-0}
-database=ice_brain_moe_v1
-db_user=ice_brain_moe_v1
-if [[ "$namespace" != moe-chat ]]; then
-  database="${namespace//-/_}_v1"
-  db_user=$database
-fi
+database=ice_brain_chat_v1
+db_user=ice_brain_chat_v1
 
 for registry in "$pull_registry" "$push_registry"; do
   if [[ ! "$registry" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]+)?$ ]]; then
@@ -103,11 +99,11 @@ trap 'rm -f -- "$tmp/db-password" "$tmp/admin-password" "$tmp/client.cnf" "$tmp/
 kubectl create namespace "$namespace" --dry-run=client -o yaml | kubectl apply -f -
 if [[ "$stage_only" == 1 ]]; then
   kubectl -n "$namespace" get deployments -o json |
-    python3 "$script_dir/../deploy/check_staging.py"
+    python3 "$script_dir/../deploy/check_staging.py" moe-chat
 fi
 existing_secret=$(kubectl -n "$namespace" get secret ice-brain-credentials --ignore-not-found -o name)
+occupied=$("$mysql" -Nse "SELECT (SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='$database') + (SELECT COUNT(*) FROM mysql.user WHERE User='$db_user')")
 if [[ -z "$existing_secret" ]]; then
-  occupied=$("$mysql" -Nse "SELECT (SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='$database') + (SELECT COUNT(*) FROM mysql.user WHERE User='$db_user')")
   if [[ "$occupied" != 0 ]]; then
     echo "Database or user already exists without the Kubernetes Secret; refusing to change it." >&2
     exit 1
@@ -128,14 +124,34 @@ if [[ ! "$db_password" =~ ^[a-f0-9]{64}$ || ! "$admin_password" =~ ^[a-f0-9]{48}
   exit 1
 fi
 
-printf "CREATE DATABASE IF NOT EXISTS \`%s\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\nCREATE USER IF NOT EXISTS '%s'@'%%' IDENTIFIED BY '%s';\nGRANT ALL PRIVILEGES ON \`%s\`.* TO '%s'@'%%';\n" \
-  "$database" "$db_user" "$db_password" "$database" "$db_user" | "$mysql"
 printf '[client]\nuser=%s\npassword=%s\nhost=%s\nprotocol=tcp\ndatabase=%s\n' \
   "$db_user" "$db_password" "$db_host" "$database" > "$tmp/client.cnf"
+owner_token=$(printf 'ice-brain-chat-v1:%s' "$db_password" | sha256sum)
+owner_token=${owner_token%% *}
+if [[ "$occupied" != 0 ]]; then
+  recorded=$("$mysql" --defaults-extra-file="$tmp/client.cnf" -Nse \
+    'SELECT owner_token FROM ice_brain_setup_owner WHERE id=1' 2>/dev/null) || {
+    echo "Existing chat database or account has no valid ownership marker; refusing to change it." >&2
+    exit 1
+  }
+  if [[ "$recorded" != "$owner_token" ]]; then
+    echo "Existing chat database or account is not owned by these credentials; refusing to change it." >&2
+    exit 1
+  fi
+fi
+
+if [[ "$occupied" == 0 ]]; then
+  printf "CREATE DATABASE \`%s\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\nCREATE USER '%s'@'%%' IDENTIFIED BY '%s';\nGRANT ALL PRIVILEGES ON \`%s\`.* TO '%s'@'%%';\n" \
+    "$database" "$db_user" "$db_password" "$database" "$db_user" | "$mysql"
+fi
 "$mysql" --defaults-extra-file="$tmp/client.cnf" -Nse 'SELECT 1' >/dev/null || {
   echo "MariaDB is not reachable with the new account at $db_host:3306. Check bind-address and firewall." >&2
   exit 1
 }
+if [[ "$occupied" == 0 ]]; then
+  printf "CREATE TABLE ice_brain_setup_owner (id INT PRIMARY KEY, owner_token CHAR(64) NOT NULL);\nINSERT INTO ice_brain_setup_owner VALUES (1,'%s');\n" "$owner_token" |
+    "$mysql" --defaults-extra-file="$tmp/client.cnf"
+fi
 unset db_password admin_password
 
 model_push="${push_registry}/moe-chat:${tag}"
@@ -159,7 +175,7 @@ sed -e "s|registry.example.invalid:5000/moe-chat:1.0|${pull_registry}/moe-chat:$
     -e "s|MODEL_IMAGE_ID_PLACEHOLDER|${model_id}|g" \
     -e "s|BACKEND_IMAGE_ID_PLACEHOLDER|${brain_id}|g" \
     -e "s|CONFIG_CHECKSUM_PLACEHOLDER|${checksum}|g" \
-    -e "s|namespace: moe-chat|namespace: ${namespace}|g" \
+    -e "s|namespace: ice-brain|namespace: ${namespace}|g" \
     -e "s|value: ice_brain_moe_v1|value: ${database}|g" "$template" > "$tmp/manifest.yaml"
 if [[ "$stage_only" == 1 ]]; then
   sed -i -e 's/^  replicas: 1$/  replicas: 0/' \

@@ -17,4 +17,10 @@
 <input name="password" type="password" placeholder="Passwort (mindestens 12 Zeichen)" minlength="12" required>
 <button>Benutzer anlegen</button></form>
 <label>Benutzer <select id="users"></select></label><div id="permissions"></div></section>
+<section id="downloads" hidden><h2>Modelle vorladen</h2>
+<p>Downloads laufen ohne GPU. Erst nach Pruefung werden Dateien fuer die Module freigegeben.</p>
+<button id="download-all">Fehlende Modelle vorladen</button><div id="download-list"></div></section>
+<section id="config" hidden><h2>Zentrale API-Keys</h2>
+<p>API-Keys werden verschluesselt in MariaDB gespeichert und nicht wieder angezeigt.</p>
+<div id="config-list"></div></section>
 </main><script src="/static/app.js"></script></body></html>

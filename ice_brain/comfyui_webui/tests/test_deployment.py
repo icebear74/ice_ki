@@ -58,6 +58,33 @@ class DownloadTests(unittest.TestCase):
                     download_models.download(self.model, directory)
             self.assertEqual(list(directory.iterdir()), [])
 
+    def test_required_preloading_does_not_download_missing_checkpoint_at_start(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            catalog = directory / "models.json"
+            catalog.write_text(json.dumps({"checkpoints": [self.model]}))
+            with (
+                patch.dict(os.environ, {"COMFYUI_REQUIRE_PRELOADED": "1"}),
+                patch.object(download_models, "CHECKPOINTS", directory / "checkpoints"),
+                patch.object(download_models, "CATALOG", catalog),
+                patch.object(download_models, "download") as download,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "Menue vorladen"):
+                    download_models.main()
+                download.assert_not_called()
+
+    def test_required_preloading_does_not_pull_ollama_model_at_start(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                patch.dict(os.environ, {"COMFYUI_REQUIRE_PRELOADED": "1"}),
+                patch.object(ollama_model, "READY", Path(tmp) / "ready"),
+                patch.object(ollama_model.urllib.request, "urlopen",
+                             return_value=io.BytesIO(b'{"models":[]}')) as opened,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "Menue vorladen"):
+                    ollama_model.main()
+                self.assertEqual(opened.call_count, 1)
+
 
 class DeploymentPresetTests(unittest.TestCase):
     def test_presets_are_seeded_once_without_overwriting_existing_data(self) -> None:

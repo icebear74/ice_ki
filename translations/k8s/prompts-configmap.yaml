@@ -2,7 +2,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: translations-prompts
-  namespace: translations
+  namespace: ice-brain
 data:
   prompts.json: |
     [

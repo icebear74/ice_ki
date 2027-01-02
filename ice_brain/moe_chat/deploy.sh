@@ -14,6 +14,7 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 template="$script_dir/k8s/deploy.yaml"
 data_dir=/mnt/data/ice-brain/shared/models/moe
 placeholder=registry.example.invalid:5000/moe-chat:1.0
+namespace=${ICE_NAMESPACE:-ice-brain}
 
 for registry in "$pull_registry" "$push_registry"; do
   if [[ ! "$registry" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]+)?$ ]]; then
@@ -21,7 +22,8 @@ for registry in "$pull_registry" "$push_registry"; do
     exit 2
   fi
 done
-if [[ ! "$tag" =~ ^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$ ||
+if [[ ! "$namespace" =~ ^[a-z][a-z0-9-]{0,30}$ ||
+      ! "$tag" =~ ^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$ ||
       ! "$node" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]; then
   echo "Invalid IMAGE_TAG or node hostname label." >&2
   exit 2
@@ -82,10 +84,12 @@ config_checksum=$(sha256sum "$template")
 config_checksum=${config_checksum%% *}
 sed -e "s|${placeholder}|${pull_image}|g" \
     -e "s|NODE_PLACEHOLDER|${node}|g" \
+    -e "s|namespace: ice-brain|namespace: ${namespace}|g" \
+    -e "0,/^  name: ice-brain$/s//  name: ${namespace}/" \
     -e "s|IMAGE_ID_PLACEHOLDER|${image_id}|g" \
     -e "s|CONFIG_CHECKSUM_PLACEHOLDER|${config_checksum}|g" "$template" > "$manifest"
 kubectl apply -f "$manifest"
 echo "Deployment applied. The model download can take a long time."
-echo "Logs: kubectl -n moe-chat logs -f deployment/moe-chat"
-kubectl -n moe-chat rollout status deployment/moe-chat --timeout=125m
+echo "Logs: kubectl -n $namespace logs -f deployment/moe-chat"
+kubectl -n "$namespace" rollout status deployment/moe-chat --timeout=125m
 echo "Ready: http://${node}:30862"

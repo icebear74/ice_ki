@@ -54,15 +54,22 @@ if command == "kubectl":
             if arg.startswith("--from-file="):
                 key, path = arg[len("--from-file="):].split("=", 1)
                 (state / key).write_bytes(pathlib.Path(path).read_bytes())
+        (state / "shared-created").touch()
         event("secret-create")
     elif "get" in args and "secret" in args:
+        name = args[args.index("secret") + 1]
+        if (os.environ.get("MOCK_CHAT_ONLY") == "1"
+                and name == "ice-menu-credentials"
+                and not (state / "shared-created").exists()
+                and "--ignore-not-found" in args):
+            raise SystemExit(0)
         if "db-password" not in (state / "db-password").name or not (state / "db-password").exists():
             if "--ignore-not-found" in args:
                 raise SystemExit(0)
         if "-o" in args:
             output = args[args.index("-o") + 1]
             if output == "name":
-                print("secret/ice-menu-credentials")
+                print("secret/" + name)
             elif "db-password" in output:
                 print(base64.b64encode((state / "db-password").read_bytes()).decode(), end="")
             elif "admin-password" in output:
@@ -86,6 +93,8 @@ elif command in ("mariadb", "mysql"):
             print("11.7.2-MariaDB")
         elif "information_schema.SCHEMATA" in query:
             print(os.environ.get("MOCK_DB_COLLISION", "0"))
+        elif "information_schema.TABLES" in query:
+            print("0")
         else:
             event("db-query")
     else:
@@ -133,6 +142,10 @@ class SetupDeploymentTests(unittest.TestCase):
         self.deploy_dir = self.brain_dir / "deploy"
         self.deploy_dir.mkdir(parents=True)
         (self.brain_dir / "menu").mkdir()
+        (self.brain_dir / "menu" / "keyfile.py").write_text(
+            "import os\nfrom pathlib import Path\n"
+            "with Path(os.environ['MOCK_EVENTS']).open('a') as f: f.write('key-checked\\n')\n"
+        )
         (self.brain_dir / "moe_chat").mkdir()
         (self.brain_dir / "comfyui_webui").mkdir()
         (self.brain_dir / "deploy.sh").write_bytes(DEPLOY_SCRIPT.read_bytes())
@@ -194,10 +207,10 @@ class SetupDeploymentTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         events = self.event_log()
         chat = events.index(
-            "child:chat stage=1 namespace=ice-brain-chat args=pull.local:5000,testnode"
+            "child:chat stage=1 namespace=ice-brain args=pull.local:5000,testnode"
         )
         images = events.index(
-            "child:images stage=1 namespace=ice-brain-images args=pull.local:5000,testnode"
+            "child:images stage=1 namespace=ice-brain args=pull.local:5000,testnode"
         )
         menu_build = events.index("docker-build push.local:5000/ice-brain-menu:test")
         menu_apply = events.index("menu-apply")
@@ -225,6 +238,23 @@ class SetupDeploymentTests(unittest.TestCase):
         for value in credentials.values():
             self.assertNotIn(value.decode(), combined_output)
         self.assertEqual(list(self.brain_dir.glob(".setup.*")), [])
+
+    def test_reuses_existing_menu_credentials_without_replacing_them(self):
+        (self.state / "db-password").write_text("a" * 64)
+        (self.state / "admin-password").write_text("b" * 48)
+        result = self.run_setup(MOCK_DB_COLLISION="2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.state / "db-password").read_text(), "a" * 64)
+        self.assertIn("db-account-verified", self.event_log())
+        self.assertNotIn("secret-create", self.event_log())
+
+    def test_does_not_adopt_chat_credentials_for_menu_database(self):
+        (self.state / "db-password").write_text("a" * 64)
+        (self.state / "admin-password").write_text("b" * 48)
+        result = self.run_setup(MOCK_CHAT_ONLY="1", MOCK_DB_COLLISION="2")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("refusing to change", result.stderr)
+        self.assertNotIn("secret-create", self.event_log())
 
     def test_aborts_on_database_or_user_collision_without_secret(self):
         result = self.run_setup(MOCK_DB_COLLISION="1")
@@ -257,11 +287,11 @@ class SetupDeploymentTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         events = self.event_log()
         self.assertIn(
-            "child:chat stage=1 namespace=ice-brain-chat args=pull.local:5000,testnode",
+            "child:chat stage=1 namespace=ice-brain args=pull.local:5000,testnode",
             events,
         )
         self.assertIn(
-            "child:images stage=1 namespace=ice-brain-images args=pull.local:5000,testnode",
+            "child:images stage=1 namespace=ice-brain args=pull.local:5000,testnode",
             events,
         )
         self.assertNotIn("menu-apply", events)

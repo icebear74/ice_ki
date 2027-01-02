@@ -22,6 +22,12 @@ und die vorbereiteten Chat-/Bild-Deployments ein. Es beendet keine aktiven
 Module. Bis zur sicheren Modulanbindung bleiben die neuen GPU-Deployments
 auf null Replikas und die Menüeinträge ausgegraut.
 
+Alle neuen Ressourcen liegen im Namespace `ice-brain`. Im Admin-Menü
+können die benötigten Modelle vorab mit Fortschrittsanzeige heruntergeladen
+und API-Keys verschlüsselt gespeichert werden. Der zufällige lokale
+Schlüssel wird beim Setup einmalig erzeugt und muss zusammen mit der
+Datenbank gesichert werden; siehe [Menü](menu/README.md).
+
 Die gesamte Dateiablage verwendet einen gemeinsamen Basisordner:
 
 ```text

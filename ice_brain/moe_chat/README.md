@@ -1,7 +1,8 @@
 # MoE-Chat mit ice_brain für die Tesla P100
 
-> Eigenständiges Bestandsdeployment, nicht das noch fehlende zentrale Menü.
-> Der NodePort umgeht eine zukünftige zentrale Zugangskontrolle.
+> Das gemeinsame Setup liegt in `../deploy.sh`; Modelle werden im Menü
+> vorgeladen. Direkte Deployments mit NodePort bleiben separate Einstiege
+> und sind nicht die zentrale Modulanbindung.
 
 ## Integrierte Version starten
 
@@ -11,7 +12,9 @@ im selben Pod; nur ice_brain ist über Port 30862 erreichbar. Der Modellserver
 lauscht ausschließlich auf `127.0.0.1` im Pod. Das MoE beantwortet Chats;
 Embeddings laufen auf der CPU. Das kleine Modell `Qwen/Qwen2.5-0.5B-Instruct`
 übernimmt Klassifizierung, Erinnerungsextraktion und Hintergrundjobs auf der
-GPU in FP16. Es wird beim ersten Start heruntergeladen. Das kleine Modell und
+GPU in FP16. MoE, Hintergrundmodell und Embeddings werden zuerst im Menü
+vorgeladen; der integrierte Brain verwendet den lokalen Hugging-Face-Cache
+ohne Netzwerkzugriff. Das kleine Modell und
 das MoE teilen sich dieselbe Tesla; NVIDIA-GPU-Time-Slicing muss dafür mindestens
 zwei `nvidia.com/gpu`-Shares auf dem Node anbieten. Time-Slicing teilt die GPU
 zeitlich, nicht den VRAM: der Speicherverbrauch beider Modelle und von Plex
@@ -56,7 +59,7 @@ Nach dem Start `http://<node-ip>:30862` öffnen. Der erste Login ist `admin`;
 das Initialpasswort zeigt dieser Befehl auf dem Node:
 
 ```bash
-kubectl -n moe-chat get secret ice-brain-credentials -o jsonpath='{.data.admin-password}' | base64 --decode; echo
+kubectl -n ice-brain get secret ice-brain-credentials -o jsonpath='{.data.admin-password}' | base64 --decode; echo
 ```
 
 Das Passwort anschließend in der Oberfläche ändern. Danach enthält das Secret
@@ -97,9 +100,9 @@ erneut ausführen. Modell- und Embedding-Caches liegen dauerhaft unter
 Beim ersten Start können Modell- und Embedding-Downloads länger dauern:
 
 ```bash
-kubectl -n moe-chat get pods
-kubectl -n moe-chat logs -f deployment/moe-chat -c brain
-kubectl -n moe-chat logs -f deployment/moe-chat -c server
+kubectl -n ice-brain get pods
+kubectl -n ice-brain logs -f deployment/moe-chat -c brain
+kubectl -n ice-brain logs -f deployment/moe-chat -c server
 ```
 
 ### Hintergrundrecherche
@@ -305,9 +308,9 @@ die Startup-Probe erlaubt dafür bis zu zwei Stunden. Bei fehlgeschlagenem Rollo
 bleibt das Deployment zur Diagnose bestehen:
 
 ```bash
-kubectl -n moe-chat get pods
-kubectl -n moe-chat describe pod -l app=moe-chat
-kubectl -n moe-chat logs -f deployment/moe-chat
+kubectl -n ice-brain get pods
+kubectl -n ice-brain describe pod -l app=moe-chat
+kubectl -n ice-brain logs -f deployment/moe-chat
 ```
 
 Wenn die GPU noch vom Übersetzer reserviert ist, bleibt der Pod gegebenenfalls
@@ -339,7 +342,7 @@ Die ConfigMap `moe-chat-ui-config` in `k8s/deploy.yaml` enthält unter
 gewünscht, sowie sorgfältige Prüfung und ehrliche Angaben zu Tests. Sie lässt
 sich dort ändern. `deploy.sh` übernimmt Änderungen und startet den Pod neu;
 bei direkter Änderung der ConfigMap ist danach ein
-`kubectl -n moe-chat rollout restart deployment/moe-chat` nötig.
+`kubectl -n ice-brain rollout restart deployment/moe-chat` nötig.
 
 Diese Einstellungen beziehen sich auf die separate llama.cpp-Oberfläche, nicht
 auf den ice_brain-Chat. Die Vorgabe wird beim ersten Besuch eines Browsers in dessen Einstellungen
@@ -370,8 +373,8 @@ noch nicht angebunden oder ersetzt.
 ## Anhalten
 
 ```bash
-kubectl -n moe-chat scale deployment/moe-chat --replicas=0
-kubectl -n moe-chat scale deployment/moe-chat --replicas=1
+kubectl -n ice-brain scale deployment/moe-chat --replicas=0
+kubectl -n ice-brain scale deployment/moe-chat --replicas=1
 ```
 
 Beim erneuten Ausführen des Deploy-Skripts wird `replicas: 1` wieder angewandt.

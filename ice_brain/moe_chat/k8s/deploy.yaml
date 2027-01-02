@@ -1,13 +1,13 @@
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: moe-chat
+  name: ice-brain
 ---
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: moe-chat-ui-config
-  namespace: moe-chat
+  namespace: ice-brain
 data:
   ui-config.json: |
     {
@@ -18,7 +18,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: moe-chat
-  namespace: moe-chat
+  namespace: ice-brain
 spec:
   replicas: 1
   progressDeadlineSeconds: 7800
@@ -127,7 +127,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: moe-chat
-  namespace: moe-chat
+  namespace: ice-brain
 spec:
   type: NodePort
   selector:

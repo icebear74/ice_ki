@@ -50,11 +50,14 @@ Das erste Argument ist die Registry-Adresse, von der der Cluster Images zieht;
 der internen Node-IP erreichbar ist, kann `ICE_DB_HOST` ihren erreichbaren
 Hostnamen oder ihre IP angeben.
 
-Das Setup legt separat `ice_brain_menu_v1` und den gleichnamigen DB-Benutzer
-an. Es erstellt `ice-menu-credentials` im Namespace `ice-brain`; bei erneutem
-Setup werden diese vorhandenen Zugangsdaten wiederverwendet. Eine bereits
-vorhandene Datenbank oder ein Benutzer ohne dieses Secret führt zum Abbruch,
-ohne bestehende Datenbankobjekte zu ändern.
+Das Setup legt getrennte Datenbanken und Benutzer `ice_brain_menu_v1` und
+`ice_brain_chat_v1` an und verwendet getrennte Zugangsdaten in
+`ice-menu-credentials` und `ice-brain-credentials` im Namespace `ice-brain`.
+Vorhandene Menü-Zugangsdaten werden unverändert wiederverwendet.
+Beim Chat verhindern vorhandene
+fremde Datenbankobjekte auch bei vorhandenem Secret eine Übernahme; ein
+unvollständiger Provisionierungslauf ohne Eigentumsmarkierung erfordert
+manuelle Prüfung.
 
 Nach erfolgreichem Setup ist das Menü erreichbar unter
 `http://K3S_NODE_HOSTNAME:30864` (nur in einem entsprechend abgesicherten
@@ -66,8 +69,26 @@ kubectl -n ice-brain get secret ice-menu-credentials \
   -o jsonpath='{.data.admin-password}' | base64 --decode; echo
 ```
 
-Chat und Bilder sind unter `ice-brain-chat` und `ice-brain-images` mit
-Replikazahl null und internen ClusterIP-Services vorbereitet. Das Setup stoppt
+Chat und Bilder sind im Namespace `ice-brain` mit Replikazahl null und
+internen ClusterIP-Services vorbereitet. Das Setup stoppt
 nicht eigenmächtig bereits aktive Deployments. Falls eine Staging-Aktualisierung
 wegen bestehender aktiver Deployments abgelehnt wird, diese zuerst bewusst
 prüfen und den Setup-Lauf anschließend wiederholen.
+
+Alte Namespaces wie `ice-brain-chat`, `ice-brain-images`, `moe-chat` und
+`comfyui-webui` werden nicht automatisch verändert oder gelöscht. Nach Prüfung
+der enthaltenen Ressourcen und Sicherung benötigter Daten können sie bei Bedarf
+von einem Administrator manuell entfernt werden.
+
+Nicht pauschal alle Namespaces loeschen: `ice-brain` ist der neue gemeinsame
+Namespace. Vor dessen Loeschung die Datenbank-Zugangsdaten sichern; sonst
+kann das wiederholbare Setup die bestehenden Datenbanken nicht zuordnen.
+Der lokale Verschluesselungsschluessel fuer API-Keys bleibt unter
+`/mnt/data/ice-brain/menu/encryption.key`. Er wird einmalig mit Dateimodus 0400
+erzeugt und nicht als weiteres Kubernetes Secret angelegt.
+
+Nach der Anmeldung bietet die Admin-Oberflaeche Modell-Downloads mit
+Fortschrittsanzeige und zentrale API-Key-Einstellungen. Details und
+Cacheformate stehen in [menu/README.md](../menu/README.md).
+Vorgeladene Dateien sind eine Voraussetzung fuer den spaeteren Modulstart,
+nicht die Aussage, dass ein GPU-Modell bereits geladen ist.

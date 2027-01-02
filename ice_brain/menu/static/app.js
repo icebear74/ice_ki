@@ -1,6 +1,7 @@
 "use strict";
 const el = id => document.getElementById(id);
 let modules = [];
+let refreshTimer = null;
 async function api(path, options = {}) {
   const response = await fetch(path, {
     ...options, headers: { "Content-Type": "application/json", ...options.headers }
@@ -11,7 +12,11 @@ async function api(path, options = {}) {
 }
 function report(error) { el("status").textContent = error.message; }
 function loggedOut() {
-  for (const id of ["menu", "admin", "logout"]) el(id).hidden = true;
+  clearInterval(refreshTimer);
+  refreshTimer = null;
+  for (const id of ["menu", "admin", "logout", "downloads", "config"]) el(id).hidden = true;
+  el("config-list").replaceChildren();
+  el("download-list").replaceChildren();
   el("login").hidden = false;
   el("identity").textContent = "";
 }
@@ -70,13 +75,112 @@ async function showMenu() {
     const title = document.createElement("h3");
     title.textContent = module.name;
     const description = document.createElement("p");
-    description.textContent = module.allowed ? module.reason : "Nicht freigeschaltet.";
+    description.textContent = module.allowed
+      ? (module.models_ready ? "Modelldateien bereit. " : "") + module.reason
+      : "Nicht freigeschaltet.";
     card.append(title, description);
     el("cards").append(card);
   }
   el("admin").hidden = !user.is_admin;
-  if (user.is_admin) await loadUsers();
+  el("downloads").hidden = el("config").hidden = !user.is_admin;
+  if (user.is_admin) {
+    await Promise.all([loadUsers(), loadDownloads(), loadConfig()]);
+    clearInterval(refreshTimer);
+    refreshTimer = setInterval(() => {
+      if (!document.hidden) loadDownloads().catch(report);
+    }, 2000);
+  }
 }
+async function loadDownloads() {
+  const jobs = await api("/api/admin/downloads");
+  const labels = { missing: "Fehlt", queued: "Wartet", downloading: "Laedt",
+    verifying: "Prueft", ready: "Geprueft", error: "Fehler", cancelled: "Abgebrochen" };
+  el("download-list").replaceChildren();
+  for (const job of jobs) {
+    const row = document.createElement("div");
+    row.className = "download-row";
+    const title = document.createElement("h3");
+    title.textContent = job.name;
+    const status = document.createElement("p");
+    const mib = value => ((value || 0) / 1048576).toFixed(1);
+    status.textContent = `${labels[job.state] || job.state}: ${mib(job.completed)} MiB`
+      + (job.total != null ? ` / ${mib(job.total)} MiB` : " (Gesamtgroesse noch unbekannt)")
+      + (job.file ? ` - ${job.file}` : "");
+    row.append(title, status);
+    if (job.total > 0) {
+      const progress = document.createElement("progress");
+      progress.max = job.total;
+      progress.value = job.completed || 0;
+      progress.setAttribute("aria-label", `Download ${job.name}`);
+      row.append(progress);
+    }
+    if (job.error) {
+      const error = document.createElement("p");
+      error.textContent = job.error;
+      row.append(error);
+    }
+    const active = ["queued", "downloading", "verifying"].includes(job.state);
+    const button = document.createElement("button");
+    button.textContent = active ? "Download abbrechen" : job.state === "ready" ? "Erneut pruefen" : "Vorladen";
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      try {
+        await api(`/api/admin/downloads/${encodeURIComponent(job.id)}` + (active ? "/cancel" : ""), { method: "POST" });
+        await loadDownloads();
+      } catch (error) { report(error); button.disabled = false; }
+    });
+    row.append(button);
+    el("download-list").append(row);
+  }
+}
+async function loadConfig() {
+  const items = await api("/api/admin/config");
+  el("config-list").replaceChildren();
+  for (const item of items) {
+    const form = document.createElement("form");
+    const label = document.createElement("label");
+    label.textContent = item.name;
+    const input = document.createElement("input");
+    input.type = "password";
+    input.autocomplete = "new-password";
+    input.maxLength = 8192;
+    input.placeholder = item.configured ? "******** (gespeichert)" : "API-Key";
+    label.append(input);
+    const save = document.createElement("button");
+    save.textContent = "Speichern";
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.textContent = "Entfernen";
+    remove.disabled = !item.configured;
+    async function update(value) {
+      await api(`/api/admin/config/${encodeURIComponent(item.service)}`, {
+        method: "PUT", body: JSON.stringify({ value })
+      });
+      input.value = "";
+      await loadConfig();
+    }
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      save.disabled = true;
+      try { await update(input.value); }
+      catch (error) { report(error); save.disabled = false; }
+    });
+    remove.addEventListener("click", () => update(null).catch(report));
+    form.append(label, save, remove);
+    el("config-list").append(form);
+  }
+}
+el("download-all").addEventListener("click", async () => {
+  el("download-all").disabled = true;
+  try {
+    const jobs = await api("/api/admin/downloads");
+    for (const job of jobs.filter(item => ["missing", "error", "cancelled"].includes(item.state))) {
+      await api(`/api/admin/downloads/${encodeURIComponent(job.id)}`, { method: "POST" });
+    }
+    await loadDownloads();
+  } catch (error) { report(error); }
+  finally { el("download-all").disabled = false; }
+});
 el("login").addEventListener("submit", async event => {
   event.preventDefault();
   const button = event.target.querySelector("button");

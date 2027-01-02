@@ -2,7 +2,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: ice-brain-config
-  namespace: moe-chat
+  namespace: ice-brain
 data:
   background-research: "1"
   system-prompt: >-
@@ -17,7 +17,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: moe-chat
-  namespace: moe-chat
+  namespace: ice-brain
 spec:
   replicas: 1
   progressDeadlineSeconds: 7800
@@ -52,8 +52,6 @@ spec:
             - 127.0.0.1
             - --port
             - "8080"
-            - --hf-repo
-            - Qwen/Qwen3-30B-A3B-GGUF:Q4_K_M
             - --alias
             - qwen3-30b-a3b
             - --ctx-size
@@ -99,6 +97,8 @@ spec:
               value: qwen3-30b-a3b
             - name: ICE_CPU_MODEL
               value: Qwen/Qwen2.5-0.5B-Instruct
+            - name: HF_HUB_OFFLINE
+              value: "1"
             - name: ICE_CPU_THREADS
               value: "4"
             - name: ICE_BACKGROUND_DEVICE
@@ -182,7 +182,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: moe-chat
-  namespace: moe-chat
+  namespace: ice-brain
 spec:
   type: NodePort
   externalTrafficPolicy: Local

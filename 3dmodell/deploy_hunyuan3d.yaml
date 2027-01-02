@@ -1,13 +1,13 @@
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: hunyuan3d
+  name: ice-brain
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: hunyuan3d
-  namespace: hunyuan3d
+  namespace: ice-brain
   labels:
     app: hunyuan3d
 spec:
@@ -57,7 +57,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: hunyuan3d-service
-  namespace: hunyuan3d
+  namespace: ice-brain
 spec:
   type: NodePort
   selector:

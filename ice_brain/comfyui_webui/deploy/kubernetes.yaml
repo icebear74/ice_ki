@@ -2,7 +2,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: comfyui
-  namespace: comfyui-webui
+  namespace: ice-brain
 spec:
   replicas: 1
   strategy:
@@ -35,6 +35,8 @@ spec:
           imagePullPolicy: Always
           command: ["python", "/app/deploy/download_models.py"]
           env:
+            - name: COMFYUI_REQUIRE_PRELOADED
+              value: "1"
             - name: HF_TOKEN
               valueFrom:
                 configMapKeyRef:
@@ -110,7 +112,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: comfyui
-  namespace: comfyui-webui
+  namespace: ice-brain
 spec:
   selector:
     app: comfyui
@@ -122,7 +124,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: ollama
-  namespace: comfyui-webui
+  namespace: ice-brain
 spec:
   replicas: 1
   strategy:
@@ -195,6 +197,9 @@ spec:
           image: APP_IMAGE
           imagePullPolicy: Always
           command: ["python", "/app/deploy/ollama_model.py"]
+          env:
+            - name: COMFYUI_REQUIRE_PRELOADED
+              value: "1"
           readinessProbe:
             exec:
               command: ["test", "-f", "/tmp/ollama-model-ready"]
@@ -215,7 +220,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: ollama
-  namespace: comfyui-webui
+  namespace: ice-brain
 spec:
   selector:
     app: ollama
@@ -227,7 +232,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: webui
-  namespace: comfyui-webui
+  namespace: ice-brain
 spec:
   replicas: 1
   strategy:
@@ -304,7 +309,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: webui
-  namespace: comfyui-webui
+  namespace: ice-brain
 spec:
   type: NodePort
   selector:

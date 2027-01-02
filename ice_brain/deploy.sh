@@ -132,15 +132,13 @@ done
 
 kubectl create namespace "$namespace" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 existing_secret=$(kubectl -n "$namespace" get secret "$secret" --ignore-not-found -o name)
-if [[ -z "$existing_secret" ]]; then
-  occupied=$("$mysql" -Nse "SELECT (SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='$database') + (SELECT COUNT(*) FROM mysql.user WHERE User='$db_user')" 2>/dev/null) || {
-    echo "Could not safely check whether the menu database or account already exists." >&2
-    exit 1
-  }
-  if [[ "$occupied" != 0 ]]; then
-    echo "Database or user already exists without the Kubernetes Secret; refusing to change it." >&2
-    exit 1
-  fi
+occupied=$("$mysql" -Nse "SELECT (SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='$database') + (SELECT COUNT(*) FROM mysql.user WHERE User='$db_user')" 2>/dev/null) || {
+  echo "Could not safely check whether the menu database or account already exists." >&2
+  exit 1
+}
+if [[ "$occupied" != 0 && -z "$existing_secret" ]]; then
+  echo "Database or user already exists without the Kubernetes Secret; refusing to change it." >&2
+  exit 1
 fi
 
 umask 077
@@ -175,28 +173,44 @@ if [[ ! "$db_password" =~ ^[a-f0-9]{64}$ || ! "$admin_password" =~ ^[a-f0-9]{48}
   exit 1
 fi
 
-printf "CREATE DATABASE IF NOT EXISTS \`%s\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\nCREATE USER IF NOT EXISTS '%s'@'%%' IDENTIFIED BY '%s';\nGRANT ALL PRIVILEGES ON \`%s\`.* TO '%s'@'%%';\n" \
-  "$database" "$db_user" "$db_password" "$database" "$db_user" |
-  "$mysql" >"$tmp/admin.out" 2>"$tmp/admin.err" || {
-    echo "Could not provision the menu database and its restricted account." >&2
-    exit 1
-  }
 printf '[client]\nuser=%s\npassword=%s\nhost=%s\nprotocol=tcp\ndatabase=%s\n' \
   "$db_user" "$db_password" "$db_host" "$database" > "$tmp/client.cnf"
+if [[ "$occupied" == 0 ]]; then
+  printf "CREATE DATABASE \`%s\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\nCREATE USER '%s'@'%%' IDENTIFIED BY '%s';\nGRANT ALL PRIVILEGES ON \`%s\`.* TO '%s'@'%%';\n" \
+    "$database" "$db_user" "$db_password" "$database" "$db_user" |
+    "$mysql" >"$tmp/admin.out" 2>"$tmp/admin.err" || {
+      echo "Could not provision the menu database and its restricted account." >&2
+      exit 1
+    }
+fi
 "$mysql" --defaults-extra-file="$tmp/client.cnf" -Nse 'SELECT 1' >/dev/null 2>&1 || {
   echo "MariaDB account verification failed at $db_host:3306; check the service, bind-address, and firewall." >&2
   exit 1
 }
 unset db_password admin_password
+settings_table=$("$mysql" -Nse "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='$database' AND TABLE_NAME='menu_secrets'")
+if [[ ! "$settings_table" =~ ^[0-9]+$ ]]; then
+  echo "Could not check encrypted settings safely." >&2
+  exit 1
+fi
+encrypted_values=0
+if (( settings_table > 0 )); then
+  encrypted_values=$("$mysql" -Nse "SELECT COUNT(*) FROM \`$database\`.menu_secrets")
+fi
+if [[ ! "$encrypted_values" =~ ^[0-9]+$ ]]; then
+  echo "Could not count encrypted settings safely." >&2
+  exit 1
+fi
+python3 "$script_dir/menu/keyfile.py" /mnt/data/ice-brain/menu/encryption.key "$encrypted_values"
 
-STAGE_ONLY=1 ICE_NAMESPACE=ice-brain-chat \
+STAGE_ONLY=1 ICE_NAMESPACE=ice-brain \
   bash "$script_dir/moe_chat/deploy-brain.sh" "$pull_registry" "$node"
-STAGE_ONLY=1 ICE_NAMESPACE=ice-brain-images \
+STAGE_ONLY=1 ICE_NAMESPACE=ice-brain \
   bash "$script_dir/comfyui_webui/deploy.sh" "$pull_registry" "$node"
 
 menu_push="${push_registry}/ice-brain-menu:${tag}"
 menu_pull="${pull_registry}/ice-brain-menu:${tag}"
-docker build -t "$menu_push" "$script_dir/menu"
+docker build -f "$script_dir/menu/Dockerfile" -t "$menu_push" "$script_dir"
 docker push "$menu_push"
 menu_id=$(docker image inspect --format '{{.Id}}' "$menu_push")
 if [[ ! "$menu_id" =~ ^sha256:[a-f0-9]{64}$ ]]; then

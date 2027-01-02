@@ -12,6 +12,8 @@ metadata:
   namespace: ice-brain
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: ice-brain-menu
@@ -23,6 +25,7 @@ spec:
         ice-brain/image-id: MENU_IMAGE_ID_PLACEHOLDER
         ice-brain/config-checksum: MENU_CONFIG_HASH_PLACEHOLDER
     spec:
+      terminationGracePeriodSeconds: 90
       serviceAccountName: ice-brain-menu
       automountServiceAccountToken: false
       nodeSelector:
@@ -57,6 +60,18 @@ spec:
                 secretKeyRef:
                   name: ice-menu-credentials
                   key: admin-password
+            - name: ICE_MENU_KEY_FILE
+              value: /keys/encryption.key
+            - name: ICE_MENU_DATA_ROOT
+              value: /storage
+          volumeMounts:
+            - name: data
+              mountPath: /storage
+            - name: key
+              mountPath: /keys/encryption.key
+              readOnly: true
+            - name: temporary
+              mountPath: /tmp
           startupProbe:
             httpGet:
               path: /health
@@ -89,6 +104,18 @@ spec:
             capabilities:
               drop:
                 - ALL
+      volumes:
+        - name: data
+          hostPath:
+            path: /mnt/data/ice-brain
+            type: Directory
+        - name: key
+          hostPath:
+            path: /mnt/data/ice-brain/menu/encryption.key
+            type: File
+        - name: temporary
+          emptyDir:
+            sizeLimit: 256Mi
 ---
 apiVersion: v1
 kind: Service

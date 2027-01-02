@@ -12,8 +12,10 @@ dem Host.
 Das [Menü](ice_brain/menu/README.md) bietet einen zentralen MariaDB-Login,
 Benutzerverwaltung und Modulrechte. Alle Module bleiben dort bewusst gesperrt,
 bis ihre sichere Anbindung fertig ist. Das [gemeinsame Setup](ice_brain/deploy/README.md)
-richtet das Menü und die vorbereiteten Chat-/Bild-Deployments ein. Die bisherigen
-Deployments sind eigenständig und exponieren NodePorts; sie erfüllen nicht die
+richtet das Menü und die vorbereiteten Chat-/Bild-Deployments ein.
+Das Admin-Menü bietet jetzt Modell-Downloads und verschlüsselte API-Key-Verwaltung;
+alle neuen Ressourcen liegen im Namespace `ice-brain`.
+Die bisherigen direkten Deployments sind eigenständig und exponieren NodePorts; sie erfüllen nicht die
 geforderte zentrale Zugangskontrolle oder GPU-Koordination. Insbesondere fehlen
 bedarfsabhängige Skalierung, geschützte laufende Jobs, Inaktivitätsfreigabe und
 serialisierte Wechsel. Sie nicht als Umsetzung des gemeinsamen Zugangs

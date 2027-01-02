@@ -1,0 +1,12 @@
+{
+  "moe": {
+    "id": "chat-moe",
+    "name": "Qwen3-30B-A3B Q4_K_M",
+    "repo": "Qwen/Qwen3-30B-A3B-GGUF",
+    "quantization": "q4_k_m"
+  },
+  "snapshots": [
+    {"id": "chat-background", "name": "Qwen2.5-0.5B Hintergrundmodell", "repo": "Qwen/Qwen2.5-0.5B-Instruct"},
+    {"id": "chat-embeddings", "name": "Multilinguale Embeddings", "repo": "sentence-transformers/paraphrase-multilingual-mpnet-base-v2"}
+  ]
+}

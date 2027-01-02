@@ -42,7 +42,7 @@ der Pod auf den Node mit diesem lokalen Pfad festgelegt werden.
    # Alternative: Q8-GGUF mit llama.cpp
    kubectl apply -f /tmp/translations-deploy-q8.yaml
    # Für alle Varianten:
-   kubectl -n translations rollout status deployment/translations
+   kubectl -n ice-brain rollout status deployment/translations
    ```
 
    Die drei `apply`-Befehle sind Alternativen, nicht gleichzeitig nötig.
@@ -103,14 +103,14 @@ Beim ersten Start kann der Download der Modellgewichte länger dauern. Die
 Container-Logs zeigen die einzelnen Ladephasen und mögliche Fehler:
 
 ```bash
-kubectl -n translations logs -f deployment/translations -c translations
+kubectl -n ice-brain logs -f deployment/translations -c translations
 ```
 
 Auch während der Pod noch nicht bereit ist, lässt sich der Status über einen
 Port-Forward zum **Pod** abrufen (in einem zweiten Terminal):
 
 ```bash
-kubectl -n translations port-forward pod/<pod-name> 18080:8080
+kubectl -n ice-brain port-forward pod/<pod-name> 18080:8080
 curl http://127.0.0.1:18080/api/status
 ```
 

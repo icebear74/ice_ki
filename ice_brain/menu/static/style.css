@@ -13,3 +13,5 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .card.ready { border: 2px solid #49cf83; background: #16472e; }
 #status { color: #f1bc76; }
 [hidden] { display: none !important; }
+.download-row { border-bottom: 1px solid #69758a; padding: .75rem 0; }
+progress { width: 100%; margin-bottom: .75rem; }
