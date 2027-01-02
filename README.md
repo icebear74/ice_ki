@@ -1,5 +1,25 @@
 # ice_ki - Video Super Resolution Model (Option B)
 
+## ice_brain: Stand der Zusammenführung
+
+Chat, MoE-Runtime und Bild-App liegen unter
+[`ice_brain/`](ice_brain/README.md), [`ice_brain/moe_chat/`](ice_brain/moe_chat/README.md)
+und [`ice_brain/comfyui_webui/`](ice_brain/comfyui_webui/README.md).
+Die Verzeichnisumstellung verändert keine Datenbanken oder Modellcaches auf
+dem Host.
+
+**Die erste Ausbaustufe ist noch nicht fertig und nicht produktionsbereit.**
+Das [Menü](ice_brain/menu/README.md) bietet einen zentralen MariaDB-Login,
+Benutzerverwaltung und Modulrechte. Alle Module bleiben dort bewusst gesperrt,
+bis ihre sichere Anbindung fertig ist. Ein gemeinsames Setup fehlt noch. Die bisherigen
+Deployments sind eigenständig und exponieren NodePorts; sie erfüllen nicht die
+geforderte zentrale Zugangskontrolle oder GPU-Koordination. Insbesondere fehlen
+bedarfsabhängige Skalierung, geschützte laufende Jobs, Inaktivitätsfreigabe und
+serialisierte Wechsel. Sie nicht als Umsetzung des gemeinsamen Zugangs
+einsetzen. Eine sichere Integration muss beide unterschiedlichen Session-Systeme
+serverseitig verbinden, alle Modulzugänge absichern und Streaming, Uploads und
+WebSockets erhalten. Es wurde kein bestehendes Deployment verändert.
+
 ## 🎯 Overview
 
 This repository implements **Option B** comprehensive training improvements for the VSR+++ (Video Super Resolution Triple Plus) model. The model performs 3x upscaling of video frames using temporal information from 5 consecutive frames.

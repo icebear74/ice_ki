@@ -126,7 +126,7 @@ unset db_password admin_password
 model_push="${push_registry}/moe-chat:${tag}"
 brain_push="${push_registry}/ice-brain:${tag}"
 docker build -t "$model_push" "$script_dir"
-docker build -t "$brain_push" "$script_dir/../ice_brain"
+docker build -t "$brain_push" "$script_dir/.."
 docker push "$model_push"
 docker push "$brain_push"
 model_id=$(docker image inspect --format '{{.Id}}' "$model_push")

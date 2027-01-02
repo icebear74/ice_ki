@@ -199,7 +199,7 @@ async def _startup() -> None:
             "  FIRST START – admin account created",
             "  username   : admin",
             "  credential : " + bootstrap_credential,
-            "  See comfyui_webui/data/bootstrap_credentials.txt",
+            f"  See {_auth.BOOTSTRAP_CREDS_FILE}",
             "  Delete that file after first login!",
             "=" * 60,
         ]

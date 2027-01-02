@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="de">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ice Brain</title><link rel="stylesheet" href="/static/style.css"></head>
+<body>
+<header><h1>Ice Brain</h1><span id="identity"></span><button id="logout" hidden>Abmelden</button></header>
+<main>
+<p id="status" role="status" aria-live="polite"></p>
+<form id="login"><h2>Anmelden</h2>
+<label>Benutzername <input name="username" autocomplete="username" required maxlength="64"></label>
+<label>Passwort <input name="password" type="password" autocomplete="current-password" required maxlength="256"></label>
+<button>Anmelden</button></form>
+<section id="menu" hidden><h2>Module</h2><div id="cards"></div>
+<p>Grau: nicht verfuegbar. Gruen: Modell geladen und bereit.</p></section>
+<section id="admin" hidden><h2>Benutzer und Rechte</h2>
+<form id="new-user"><input name="username" placeholder="Neuer Benutzer" required maxlength="64">
+<input name="password" type="password" placeholder="Passwort (mindestens 12 Zeichen)" minlength="12" required>
+<button>Benutzer anlegen</button></form>
+<label>Benutzer <select id="users"></select></label><div id="permissions"></div></section>
+</main><script src="/static/app.js"></script></body></html>

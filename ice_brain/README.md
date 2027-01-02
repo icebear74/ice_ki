@@ -1,9 +1,15 @@
 # ice_brain
 
+> Zusammenführung in Arbeit: Das [Menü](menu/README.md) mit zentralem
+> MariaDB-Login und Rechteverwaltung ist vorhanden. Sichere Modulanbindung
+> und GPU-Koordination fehlen noch; alle Menümodule sind deshalb gesperrt. Die unten
+> beschriebenen Deployments bleiben eigenständig und sind kein sicherer
+> gemeinsamer Zugang; siehe [Projektstatus](../README.md#ice_brain-stand-der-zusammenführung).
+
 Lokaler AI-Assistent mit RAG, Memory, Wikipedia-Cache und Multi-Modell-Routing.
 
 **Ein-GPU-Version mit MoE und neuer separater MariaDB:** Siehe
-[`moe_chat/README.md`](../moe_chat/README.md#integrierte-version-starten) und
+[`moe_chat/README.md`](moe_chat/README.md#integrierte-version-starten) und
 `moe_chat/deploy-brain.sh`. Die nachfolgende Beschreibung dokumentiert die
 ältere Zwei-GPU-Einzelinstallation und ist nicht die Konfiguration dieser
 integrierten Version.

@@ -1,5 +1,8 @@
 # comfyui_webui
 
+> Eigenständiges Bestandsdeployment, nicht das noch fehlende zentrale Menü.
+> Der NodePort umgeht eine zukünftige zentrale Zugangskontrolle.
+
 Lokale Python-Weboberfläche für:
 
 1. Deutscher Prompt → Übersetzung nach Englisch über **Ollama**
@@ -66,7 +69,7 @@ Voraussetzungen auf dem **Kubernetes-GPU-Node**:
 Auf dem Ziel-Node ausführen:
 
 ```bash
-cd comfyui_webui
+cd ice_brain/comfyui_webui
 ./deploy.sh
 ```
 
@@ -138,7 +141,7 @@ Bildtest ausdrücklich; danach ist die Bildgenerierung nicht geprüft.
 ## Setup (venv)
 
 ```bash
-cd comfyui_webui
+cd ice_brain/comfyui_webui
 ./setup_env.sh
 source venv/bin/activate
 ```
@@ -183,8 +186,8 @@ automatisch einen Admin-Account an. Das generierte Passwort wird:
 ============================================================
   FIRST START – admin account created
   username : admin
-  password : abc123XYZ...
-  See comfyui_webui/data/bootstrap_credentials.txt
+  credential : ...
+  See <absoluter-pfad>/data/bootstrap_credentials.txt
   Delete that file after first login!
 ============================================================
 ```

@@ -1,5 +1,8 @@
 # MoE-Chat mit ice_brain für die Tesla P100
 
+> Eigenständiges Bestandsdeployment, nicht das noch fehlende zentrale Menü.
+> Der NodePort umgeht eine zukünftige zentrale Zugangskontrolle.
+
 ## Integrierte Version starten
 
 Diese Variante verbindet die ice_brain-Oberfläche, benutzergetrennte
@@ -30,7 +33,7 @@ Container-Images. Die ersten Downloads benötigen Internet.
 Auf dem Ziel-Node im Repository ausführen:
 
 ```bash
-cd moe_chat
+cd ice_brain/moe_chat
 sudo ./deploy-brain.sh 192.168.188.8:5000 ice-nas
 ```
 
@@ -281,7 +284,7 @@ bleibt bei Pod-Neustarts und beim Löschen des Deployments erhalten.
 Auf dem Ziel-Node im Repository:
 
 ```bash
-cd moe_chat
+cd ice_brain/moe_chat
 ./deploy.sh 192.168.1.20:5000 ice-nas
 ```
 
@@ -377,7 +380,7 @@ Das Modell bleibt auf dem Host erhalten.
 ## Tests
 
 ```bash
-python3 -m unittest discover -s moe_chat/tests
+python3 -m unittest discover -s ice_brain/moe_chat/tests
 ```
 
 Die Tests simulieren Docker und Kubernetes; sie ersetzen keinen Build- und

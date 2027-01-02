@@ -79,6 +79,8 @@ esac
     def test_deploy_uses_private_model_and_reuses_credentials(self):
         first = self.run_deploy()
         self.assertEqual(first.returncode, 0, first.stderr)
+        calls = (self.directory / "calls").read_text()
+        self.assertIn(f"docker build -t 127.0.0.1:5000/ice-brain:1.0 {APP}/..", calls)
         db_password = (self.directory / "db-password").read_text()
         admin_password = (self.directory / "admin-password").read_text()
         manifest = (self.directory / "manifest").read_text()
